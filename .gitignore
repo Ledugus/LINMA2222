@@ -1,0 +1,14 @@
+# Python bytecode
+__pycache__/
+
+# Virtual environment
+.venv/
+
+# Generated figures
+figures/
+
+# Custom configs saved from the UI (to share one on purpose: git add -f configs/<name>.json)
+configs/
+
+# Full result dumps written by Result.save() / run_config.py --out
+results/
