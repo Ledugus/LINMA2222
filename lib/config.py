@@ -82,6 +82,7 @@ class DataConfig:
     T: int = DEFAULT_T  # steps per chain
     M: int = DEFAULT_M  # parallel chains
     restart_every: int = EPISODE_SIZE  # re-draw initial states every k steps
+    double_sample: bool = False
     record_logb: bool = False
 
 

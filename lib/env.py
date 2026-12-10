@@ -72,7 +72,7 @@ def cost(X, U):
 # ----------------------------------------------------------------------------
 def make_rngs(
     seed: int,
-    names: Sequence[str] = ("init", "noise", "explore", "eval"),
+    names: Sequence[str] = ("init", "noise", "explore", "eval", "noise2", "explore2"),
 ) -> Dict[str, np.random.Generator]:
     """Independent generators from one master seed (via SeedSequence.spawn).
 

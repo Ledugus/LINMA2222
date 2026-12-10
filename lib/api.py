@@ -16,6 +16,7 @@ DataFrames, dicts and PNG files. This is the same code path the UI uses.
 
 All values returned for display are REWARDS (reward = -cost); the algorithms themselves work in cost.
 """
+
 from __future__ import annotations
 
 import json
@@ -26,26 +27,50 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
-import features, policies, stepsizes, learners, lqr, configs_examples    # noqa: F401  (fill the registries)
+import features, policies, stepsizes, learners, lqr, configs_examples  # noqa: F401  (fill the registries)
 import config_io
 import experiments
 import figures
-from config import (FEATURES, POLICIES, ExperimentConfig, build_components, build_learner,
-                    config_hash, override, sweep)
+from config import (
+    FEATURES,
+    POLICIES,
+    ExperimentConfig,
+    build_components,
+    build_learner,
+    config_hash,
+    override,
+    sweep,
+)
 
-ROOT = Path(__file__).resolve().parent.parent              # repository root (lib/ is one level down)
+ROOT = (
+    Path(__file__).resolve().parent.parent
+)  # repository root (lib/ is one level down)
 CONFIG_DIR = ROOT / "configs"
 EXPERIMENTS = ("evaluation", "iteration")
 ConfigLike = Union[ExperimentConfig, dict, str, Path]
 
-__all__ = ["load_config", "save_config", "builtin_configs", "saved_configs", "override", "validate",
-           "run", "run_sweep", "summarize", "Result"]
+__all__ = [
+    "load_config",
+    "save_config",
+    "builtin_configs",
+    "saved_configs",
+    "override",
+    "validate",
+    "run",
+    "run_sweep",
+    "summarize",
+    "Result",
+]
 
 
 # ----------------------------------------------------------------------------- configs
 def builtin_configs() -> Dict[str, ExperimentConfig]:
     """{name: config} of the examples defined in configs_examples.py."""
-    return {k: v for k, v in vars(configs_examples).items() if isinstance(v, ExperimentConfig)}
+    return {
+        k: v
+        for k, v in vars(configs_examples).items()
+        if isinstance(v, ExperimentConfig)
+    }
 
 
 def saved_configs(folder=CONFIG_DIR) -> Dict[str, Path]:
@@ -71,7 +96,9 @@ def load_config(source: ConfigLike) -> ExperimentConfig:
         return config_io.load(saved[name])
     if name in builtin:
         return builtin[name]
-    raise KeyError(f"unknown config '{source}'. built-in: {sorted(builtin)}; saved: {sorted(saved)}")
+    raise KeyError(
+        f"unknown config '{source}'. built-in: {sorted(builtin)}; saved: {sorted(saved)}"
+    )
 
 
 def save_config(cfg: ExperimentConfig, path) -> Path:
@@ -85,7 +112,8 @@ def save_config(cfg: ExperimentConfig, path) -> Path:
 
 def validate(cfg: ExperimentConfig) -> None:
     """Raise if the config cannot run: unknown component, bad parameter, learner/policy construction
-    errors (e.g. an LQR penalty below its threshold), fewer start states than strata..."""
+    errors (e.g. an LQR penalty below its threshold), fewer start states than strata...
+    """
     comp = build_components(cfg)
     build_learner(cfg, comp)
     POLICIES.build(cfg.target)
@@ -94,8 +122,13 @@ def validate(cfg: ExperimentConfig) -> None:
 
 
 # ----------------------------------------------------------------------------- running
-def run(config: ConfigLike, experiment: str = "evaluation", mode: str = "target",
-        overrides: Optional[dict] = None, progress: Optional[Callable[[float], None]] = None) -> "Result":
+def run(
+    config: ConfigLike,
+    experiment: str = "evaluation",
+    mode: str = "target",
+    overrides: Optional[dict] = None,
+    progress: Optional[Callable[[float], None]] = None,
+) -> "Result":
     """Run one experiment.
 
     experiment: "evaluation": collect data with cfg.behavior, fit the learner once, compare its Q with
@@ -109,19 +142,30 @@ def run(config: ConfigLike, experiment: str = "evaluation", mode: str = "target"
     if experiment not in EXPERIMENTS:
         raise ValueError(f"experiment must be one of {EXPERIMENTS}, got '{experiment}'")
     cfg = load_config(config)
+    print("Running config : ", cfg.name)
     if overrides:
         cfg = override(cfg, **overrides)
     validate(cfg)
     if experiment == "evaluation":
-        return Result(experiment, cfg, experiments.run_policy_evaluation(cfg, mode), mode)
-    return Result(experiment, cfg, experiments.run_policy_iteration(cfg, progress=progress), None)
+        return Result(
+            experiment, cfg, experiments.run_policy_evaluation(cfg, mode), mode
+        )
+    return Result(
+        experiment, cfg, experiments.run_policy_iteration(cfg, progress=progress), None
+    )
 
 
-def run_sweep(base: ConfigLike, grid: Dict[str, list], seeds: Iterable[int] = (0,),
-              experiment: str = "evaluation", mode: str = "target",
-              progress: Optional[Callable[[float], None]] = None) -> List["Result"]:
+def run_sweep(
+    base: ConfigLike,
+    grid: Dict[str, list],
+    seeds: Iterable[int] = (0,),
+    experiment: str = "evaluation",
+    mode: str = "target",
+    progress: Optional[Callable[[float], None]] = None,
+) -> List["Result"]:
     """Run the Cartesian product of `grid` ({"dotted.path": [values]}) x seeds, e.g.
-    run_sweep("BASELINE", {"data.T": [2000, 20000]}, seeds=range(5)). Combine with summarize()."""
+    run_sweep("BASELINE", {"data.T": [2000, 20000]}, seeds=range(5)). Combine with summarize().
+    """
     cfgs = list(sweep(load_config(base), grid, seeds))
     out = []
     for i, c in enumerate(cfgs):
@@ -167,19 +211,41 @@ class Result:
         with a comparison policy: compare, dJ, dJ_se (paired difference, >0: better), win (share won)
         """
         r, cfg = self.raw, self.config
-        out = dict(name=cfg.name, experiment=self.kind, config_hash=config_hash(cfg), seed=cfg.seed)
+        out = dict(
+            name=cfg.name,
+            experiment=self.kind,
+            config_hash=config_hash(cfg),
+            seed=cfg.seed,
+        )
         if self.kind == "evaluation":
             rep, m = r["report"], r["metrics"]
-            out.update(mode=self.mode, J=rep["J"], J_se=rep["J_se"], clip_rate=rep["clip_J"],
-                       q_rel_rmse=m["rel_rmse"], q_rmse=m["rmse"], q_bias=m["bias"], q_max_abs=m["max_abs"])
+            out.update(
+                mode=self.mode,
+                J=rep["J"],
+                J_se=rep["J_se"],
+                clip_rate=rep["clip_J"],
+                q_rel_rmse=m["rel_rmse"],
+                q_rmse=m["rmse"],
+                q_bias=m["bias"],
+                q_max_abs=m["max_abs"],
+            )
             cmp = rep
         else:
             J = r["J"]
-            out.update(n_iter=len(J) - 1, J_first=J[0], J=J[-1], J_se=r["J_se"][-1],
-                       J_best=J.max(), best_iteration=int(J.argmax()), clip_rate=r["clip_J"][-1])
+            out.update(
+                n_iter=len(J) - 1,
+                J_first=J[0],
+                J=J[-1],
+                J_se=r["J_se"][-1],
+                J_best=J.max(),
+                best_iteration=int(J.argmax()),
+                clip_rate=r["clip_J"][-1],
+            )
             cmp = {k: r[k][-1] for k in ("dJ", "dJ_se", "win") if k in r}
         if "dJ" in cmp:
-            out.update(compare=r["ref_name"], dJ=cmp["dJ"], dJ_se=cmp["dJ_se"], win=cmp["win"])
+            out.update(
+                compare=r["ref_name"], dJ=cmp["dJ"], dJ_se=cmp["dJ_se"], win=cmp["win"]
+            )
         return {k: _py(v) for k, v in out.items()}
 
     def table(self, iteration: Optional[int] = None) -> pd.DataFrame:
@@ -194,12 +260,30 @@ class Result:
         tbl["weight"] = ev.weights()
         tbl.update(ev.groups)
         if self.kind == "evaluation":
-            tbl.update({"Q est (reward)": r["q_est"], "Q MC (reward)": r["q_mc"], "Q MC se": r["se"],
-                        "Q rel. error %": 100 * r["rel_err"]})
+            tbl.update(
+                {
+                    "Q est (reward)": r["q_est"],
+                    "Q MC (reward)": r["q_mc"],
+                    "Q MC se": r["se"],
+                    "Q rel. error %": 100 * r["rel_err"],
+                }
+            )
         rep = figures.state_report(self.kind, r, iteration)
-        tbl.update({"V policy (reward)": rep["v"], "V se": rep["se"], "clip rate %": 100 * rep["clip"]})
+        tbl.update(
+            {
+                "V policy (reward)": rep["v"],
+                "V se": rep["se"],
+                "clip rate %": 100 * rep["clip"],
+            }
+        )
         if "delta" in rep:
-            tbl.update({f"V {r['ref_name']}": rep["ref_v"], "Δ paired": rep["delta"], "Δ se": rep["delta_se"]})
+            tbl.update(
+                {
+                    f"V {r['ref_name']}": rep["ref_v"],
+                    "Δ paired": rep["delta"],
+                    "Δ se": rep["delta_se"],
+                }
+            )
         return pd.DataFrame(tbl)
 
     def curve(self) -> pd.DataFrame:
@@ -217,7 +301,9 @@ class Result:
     def thetas(self) -> pd.DataFrame:
         """Learned parameters theta (COST convention: Q_cost = theta . phi), one column per feature;
         one row (evaluation) or one row per iterate (iteration)."""
-        th = np.atleast_2d(self.raw["theta"] if self.kind == "evaluation" else self.raw["thetas"])
+        th = np.atleast_2d(
+            self.raw["theta"] if self.kind == "evaluation" else self.raw["thetas"]
+        )
         names = FEATURES.build(self.config.features).names
         cols = names if len(names) == th.shape[1] else list(range(th.shape[1]))
         return pd.DataFrame(th, columns=cols).rename_axis("iteration")
@@ -227,21 +313,45 @@ class Result:
         """Ids of the plots available for this result."""
         return figures.available(self.kind, self.raw)
 
-    def figure(self, plot_id: str, iteration: Optional[int] = None, n_steps: int = 200, n_traj: int = 5):
+    def figure(
+        self,
+        plot_id: str,
+        iteration: Optional[int] = None,
+        n_steps: int = 200,
+        n_traj: int = 5,
+    ):
         """One matplotlib Figure (see figures.make_figure). Close it with matplotlib.pyplot.close."""
-        return figures.make_figure(self.kind, plot_id, self.raw, iteration, n_steps, n_traj)
+        return figures.make_figure(
+            self.kind, plot_id, self.raw, iteration, n_steps, n_traj
+        )
 
-    def save_figures(self, folder=None, plots: Optional[Sequence[str]] = None,
-                     iteration: Optional[int] = None, dpi: int = 150, n_steps: int = 200,
-                     n_traj: int = 5) -> List[Path]:
+    def save_figures(
+        self,
+        folder=None,
+        plots: Optional[Sequence[str]] = None,
+        iteration: Optional[int] = None,
+        dpi: int = 150,
+        n_steps: int = 200,
+        n_traj: int = 5,
+    ) -> List[Path]:
         """Write PNGs (default: all available plots) into `folder` (default figures/<name>/). Returns paths."""
-        folder = ROOT / "figures" / config_io.safe_name(self.config.name) if folder is None else folder
-        return figures.save_figures(self.kind, self.raw, folder, plots, iteration, dpi, n_steps, n_traj)
+        folder = (
+            ROOT / "figures" / config_io.safe_name(self.config.name)
+            if folder is None
+            else folder
+        )
+        return figures.save_figures(
+            self.kind, self.raw, folder, plots, iteration, dpi, n_steps, n_traj
+        )
 
     def save(self, folder=None, dpi: int = 150) -> Path:
         """Write config.json, summary.json, table.csv, thetas.csv, curve.csv (iteration) and figures/*.png
         into `folder` (default results/<name>/). Returns the folder."""
-        folder = ROOT / "results" / config_io.safe_name(self.config.name) if folder is None else Path(folder)
+        folder = (
+            ROOT / "results" / config_io.safe_name(self.config.name)
+            if folder is None
+            else Path(folder)
+        )
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "config.json").write_text(config_io.dumps(self.config))
         (folder / "summary.json").write_text(json.dumps(self.summary(), indent=2))

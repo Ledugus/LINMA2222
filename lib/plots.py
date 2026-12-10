@@ -24,11 +24,10 @@ def plot_pe_values(r):
 def plot_pe_error(r):
     """Relative error (Q_est - Q_mc) / |Q_mc| in % per evaluation point."""
     fig, ax = plt.subplots(figsize=(7, 3))
-    ax.bar(np.arange(len(r["rel_err"])), 100 * r["rel_err"])
+    ax.bar(np.arange(len(r["rel_err"])), 100 * np.abs(r["rel_err"]))
     ax.axhline(0, color="k", lw=0.8)
     ax.set(
-        xlabel="evaluation point",
-        ylabel="relative error (%)\n(>0: reward overestimated)",
+        xlabel="evaluation point", ylabel="absolute relative error (%)", ylim=[0, 100]
     )
     ax.grid(alpha=0.3)
     return fig

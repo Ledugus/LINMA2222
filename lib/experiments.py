@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+import warnings
+
 import numpy as np
 
 from config import POLICIES, build_components, build_learner
@@ -84,14 +86,37 @@ def run_policy_evaluation(cfg, mode: str = "target") -> dict:
     """
     comp = build_components(cfg)
     ev = make_eval_set(cfg.eval, comp.eval_init)  # P stratified (x, u) points
-    traj = make_collect_fn(cfg, comp)(comp.behavior)  # X (T, M, 3), ...
+    traj = make_collect_fn(cfg, comp)(
+        comp.behavior
+    )  # X (T, M, 3), ... (+ Xn2, Un2 if double_sample)
+
+    # bootstrap actions at the next state(s): evaluated policy `pol`
+    next_U2 = None
     if mode == "target":
         pol = POLICIES.build(cfg.target)
         Xn = traj.Xn.reshape(-1, traj.Xn.shape[-1])  # (T*M, 3)
         next_U = pol.act(Xn, comp.rngs["explore"]).reshape(traj.T, traj.M)
+        if (
+            traj.double
+        ):  # same rule at the second next state x'' (own stream, so flag off = unchanged)
+            Xn2 = traj.Xn2.reshape(-1, traj.Xn2.shape[-1])  # (T*M, 3)
+            next_U2 = pol.act(Xn2, comp.rngs["explore2"]).reshape(traj.T, traj.M)
     else:
         pol, next_U = comp.behavior, traj.Un
-    theta = build_learner(cfg, comp).fit(traj, next_U, None)  # (d,)
+        if traj.double:  # action the behavior took at x''
+            next_U2 = traj.Un2
+
+    learner = build_learner(cfg, comp)
+    kwargs = {}
+    if traj.double:
+        if getattr(learner, "uses_double_sample", False):
+            kwargs["next_U2"] = next_U2
+        else:
+            warnings.warn(
+                f"data has a second next state but {type(learner).__name__} "
+                "does not use it: it is ignored"
+            )
+    theta = learner.fit(traj, next_U, None, **kwargs)  # (d,)
 
     q_mc_cost, se = ev.q_mc(pol)  # (P,), (P,)
     q_est_cost = comp.phi.q_values(theta, ev.X, ev.U)  # (P,)

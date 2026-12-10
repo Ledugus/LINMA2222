@@ -131,3 +131,78 @@ class LinearPlusQuadratic(Concat):
                 QuadraticFeatures(cross, q_scale, u_scale),
             ]
         )
+
+
+@FEATURES.register("saturation")
+class SaturationFeatures(FeatureMap):
+    """Hinge features of the post-decision inventory s = clip(q + u, 0, Q_MAX) / Q_MAX, dim 8.
+
+    Args: lo, hi: knots (a, b) on s (fractions of Q_MAX), 0 < lo < hi < 1.
+        sat_scale: "unit" (default) divides each hinge by its width, h_hi = max(0, s - hi) / (1 - hi),
+            h_lo = max(0, lo - s) / lo, so both lie in [0, 1] whatever the knots; the squares and the
+            products with za, zu are built from these normalized h. "raw": unnormalized hinges (rms
+            ~0.01-0.1, cond(C) ~1e5-1e6). Both span the same space (diagonal rescaling): LSTD gives the
+            same Q, only the conditioning (and hence TD's speed along these directions) changes.
+    """
+
+    def __init__(self, lo: float = 0.2, hi: float = 0.8, sat_scale: str = "unit"):
+        if not 0.0 < lo < hi < 1.0:
+            raise ValueError(
+                f"saturation knots must satisfy 0 < lo < hi < 1, got ({lo}, {hi})"
+            )
+        if sat_scale not in ("unit", "raw"):
+            raise ValueError(f"sat_scale must be 'unit' or 'raw', got '{sat_scale}'")
+        self.lo, self.hi, self.sat_scale = lo, hi, sat_scale
+        self.names = [
+            "h_hi",
+            "h_lo",
+            "h_hi^2",
+            "h_lo^2",
+            "h_hi*za",
+            "h_lo*za",
+            "h_hi*zu",
+            "h_lo*zu",
+        ]
+        self.dim = len(self.names)
+
+    def __call__(self, X, U):
+        X = np.asarray(X, float)
+        q, za, zu = X[..., 0], X[..., 1], X[..., 2]
+        q, za, zu, u = np.broadcast_arrays(q, za, zu, np.asarray(U, float))
+        s = np.clip(q + u, 0.0, Q_MAX) / Q_MAX
+        hh, hl = np.maximum(0.0, s - self.hi), np.maximum(0.0, self.lo - s)
+        if self.sat_scale == "unit":
+            hh, hl = hh / (1.0 - self.hi), hl / self.lo
+        return np.stack(
+            [hh, hl, hh**2, hl**2, hh * za, hl * za, hh * zu, hl * zu], axis=-1
+        )
+
+
+def saturation_parts(sat_scale: str, sat_knots: Sequence[float]) -> List[FeatureMap]:
+    """[SaturationFeatures(a, b, sat_scale)] if saturation else []: the block that linear+quadratic appends."""
+    lo, hi = sat_knots
+    return [SaturationFeatures(float(lo), float(hi), sat_scale)]
+
+
+@FEATURES.register("linear+quadratic+saturation")
+class LinearPlusQuadraticPlusSaturation(Concat):
+    """Linear (5) concatenated with quadratic (10): dim 15. Full quadratic basis
+    including constant and linear terms. saturation = True appends the 8 hinge features of
+    features_saturation.py (dim 23; knots sat_knots, scaling sat_scale); default False = dim 15.
+    """
+
+    def __init__(
+        self,
+        cross: bool = True,
+        q_scale: float = Q_MAX,
+        u_scale: float = Q_MAX,
+        sat_scale: str = "unit",
+        sat_knots: tuple = (0.2, 0.8),
+    ):
+        super().__init__(
+            [
+                LinearFeatures(True, q_scale, u_scale),
+                QuadraticFeatures(cross, q_scale, u_scale),
+                SaturationFeatures(sat_knots[0], sat_knots[1], sat_scale),
+            ]
+        )
