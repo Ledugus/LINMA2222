@@ -15,6 +15,10 @@ DataFrames, dicts and PNG files. This is the same code path the UI uses.
     res.save_figures("figures/x")  # PNGs;  res.save("results/x") writes everything
 
 All values returned for display are REWARDS (reward = -cost); the algorithms themselves work in cost.
+
+Policy iteration with pi.start_from_target (default): row 0 of every iteration output is the first
+policy (cfg.target, e.g. LQR) = the baseline; row k >= 1 is greedy(theta_k), k = 1 being the first
+improvement. See Result.has_baseline.
 """
 
 from __future__ import annotations
@@ -117,6 +121,10 @@ def validate(cfg: ExperimentConfig) -> None:
     comp = build_components(cfg)
     build_learner(cfg, comp)
     POLICIES.build(cfg.target)
+    if cfg.pi.start_from_target and cfg.pi.first_behavior is not None:
+        POLICIES.build(
+            cfg.pi.first_behavior
+        )  # Q-free exploration of the first data set
     comp.eval_init.weights(cfg.eval.n_points)
     experiments.build_compare(cfg)
 
@@ -133,7 +141,8 @@ def run(
 
     experiment: "evaluation": collect data with cfg.behavior, fit the learner once, compare its Q with
                     Monte Carlo (and report the performance J of the evaluated policy);
-                "iteration": policy iteration, then Monte Carlo evaluation of every iterate.
+                "iteration": policy iteration, then Monte Carlo evaluation of every row. With
+                    cfg.pi.start_from_target, row 0 is the first policy (cfg.target), the baseline.
     mode (evaluation only): "target" evaluates cfg.target with data from cfg.behavior;
                 "behavior" evaluates the behavior policy itself (bootstrap with its own next action).
     overrides: dotted-path changes applied to the config first, e.g. {"eval.n_mc": 500}.
@@ -201,13 +210,22 @@ class Result:
     raw: dict
     mode: Optional[str] = None
 
+    # ---- baseline
+    @property
+    def has_baseline(self) -> bool:
+        """True for an iteration run whose row 0 is the first policy (pi.start_from_target):
+        row 0 = cfg.target (baseline), row k >= 1 = greedy(theta_k)."""
+        imp = self.raw.get("imp") if self.kind == "iteration" else None
+        return imp is not None and getattr(imp, "initial_policy", None) is not None
+
     # ---- numbers
     def summary(self) -> dict:
         """Flat dict of headline numbers.
-        J / J_se: weighted mean discounted reward of the evaluated policy (last iterate for iteration)
+        J / J_se: weighted mean discounted reward of the evaluated policy (last row for iteration)
         clip_rate: weighted share of decisions with u on a bound
         evaluation: q_rel_rmse, q_rmse, q_bias (>0: reward overestimated), q_max_abs
-        iteration: n_iter, J_first, J_best, best_iteration
+        iteration: n_iter, baseline (row 0 is the first policy), J_first (= J of row 0, the baseline
+            if `baseline`), J_gain (= J last - J first), J_best, best_iteration (0 = row 0)
         with a comparison policy: compare, dJ, dJ_se (paired difference, >0: better), win (share won)
         """
         r, cfg = self.raw, self.config
@@ -234,9 +252,11 @@ class Result:
             J = r["J"]
             out.update(
                 n_iter=len(J) - 1,
+                baseline=self.has_baseline,
                 J_first=J[0],
                 J=J[-1],
                 J_se=r["J_se"][-1],
+                J_gain=J[-1] - J[0],
                 J_best=J.max(),
                 best_iteration=int(J.argmax()),
                 clip_rate=r["clip_J"][-1],
@@ -249,7 +269,8 @@ class Result:
         return {k: _py(v) for k, v in out.items()}
 
     def table(self, iteration: Optional[int] = None) -> pd.DataFrame:
-        """One row per evaluation start state (iteration results: the chosen iterate, default last).
+        """One row per evaluation start state (iteration results: the chosen row, default last;
+        row 0 is the baseline policy if the run started from the target, else greedy(theta_0)).
         Columns: q, za, zu, [u (Q eval)], weight, stratum labels, [Q est, Q MC, Q MC se, Q rel. error %
         (evaluation only)], V policy (reward), V se, clip rate %, and with a comparison policy
         V <name>, Δ paired, Δ se. See the README for what each column means."""
@@ -287,12 +308,20 @@ class Result:
         return pd.DataFrame(tbl)
 
     def curve(self) -> pd.DataFrame:
-        """Iteration only: one row per iterate (0 = initial parameters) with J, J_se, clip_rate and, with a
-        comparison policy, dJ, dJ_se, win."""
+        """Iteration only: one row per row of the run with a `policy` label (row 0 = the baseline
+        policy if the run started from the target, else greedy(theta_0)), J, J_se, clip_rate and,
+        with a comparison policy, dJ, dJ_se, win."""
         if self.kind != "iteration":
             raise ValueError("curve() is only available for iteration results")
         r = self.raw
-        d = {"J": r["J"], "J_se": r["J_se"], "clip_rate": r["clip_J"]}
+        n = len(r["J"])
+        first = (
+            f"baseline ({self.config.target.name})"
+            if self.has_baseline
+            else "greedy(theta_0)"
+        )
+        d = {"policy": [first] + [f"greedy(theta_{k})" for k in range(1, n)]}
+        d.update({"J": r["J"], "J_se": r["J_se"], "clip_rate": r["clip_J"]})
         for k in ("dJ", "dJ_se", "win"):
             if k in r:
                 d[k] = r[k]
@@ -300,13 +329,18 @@ class Result:
 
     def thetas(self) -> pd.DataFrame:
         """Learned parameters theta (COST convention: Q_cost = theta . phi), one column per feature;
-        one row (evaluation) or one row per iterate (iteration)."""
+        one row (evaluation) or one row per row of the run (iteration). With a baseline, row 0 is NaN
+        (theta_0 = 0 is not a parameter of the baseline policy) and row 1 is Q^baseline.
+        """
         th = np.atleast_2d(
             self.raw["theta"] if self.kind == "evaluation" else self.raw["thetas"]
         )
         names = FEATURES.build(self.config.features).names
         cols = names if len(names) == th.shape[1] else list(range(th.shape[1]))
-        return pd.DataFrame(th, columns=cols).rename_axis("iteration")
+        df = pd.DataFrame(th, columns=cols).rename_axis("iteration")
+        if self.has_baseline:
+            df.iloc[0] = np.nan
+        return df
 
     # ---- plots
     def plots(self) -> List[str]:

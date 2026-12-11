@@ -264,7 +264,6 @@ def learning_form() -> dict:
             ("stepsize", "Step size (TD and Q(λ) only)", STEPSIZES, None),
         ]
     )
-    out["pi"] = _dataclass_expander("Policy iteration", PIConfig, "pi")
     return out
 
 
@@ -292,6 +291,7 @@ def run_form() -> dict:
     c1, c2 = st.columns(2)
     with c1:
         out = _spec_expanders([("target", "Target policy", POLICIES, "lqr")])
+        out["pi"] = _dataclass_expander("Policy iteration", PIConfig, "pi")
         out.update(compare_form())
     with c2:
         out.update(

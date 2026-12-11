@@ -57,16 +57,15 @@ def make_collect_fn(cfg, comp) -> Callable[[Policy], Trajectories]:
 
 
 class PolicyImprover:
-    """Args:
-    phi: FeatureMap. learner: Learner (see learners.py).
-    behavior: exploration Policy (bound to the current Q at each collection).
-    collect_fn: behavior -> Trajectories (see make_collect_fn; any other acquisition
-        method can be plugged in).
-    pi_cfg: PIConfig (n_iter, data, next_action, warm_start, selector, selector_kwargs).
-    theta0: (d,) initial parameters (zeros if None; note that theta = 0 makes the first
-        greedy policy an arbitrary tie-break).
-    callback: callback(i, theta, improver) -> dict, called after each iteration with
-        i = 1..n_iter (e.g. MC errors); results stored in PIResult.history.
+    """... (docstring as before) plus:
+    initial_policy: Q-free, memoryless Policy (e.g. LQR). If given, iteration 1 EVALUATES it
+        (bootstrap with initial_policy(x'), and (x'') if double) instead of greedy(theta0);
+        thetas[1] = Q^{initial_policy}, then iterations 2.. improve it greedily.
+    initial_behavior: Q-free exploratory Policy used to collect the iteration-1 data
+        (e.g. epsilon around the LQR). If None, initial_policy itself is used: no exploration,
+        so u is a function of x and Q(x, u) is not identifiable in u.
+    rngs: dict with "explore" and "explore2" Generators (comp.rngs); used to call
+        initial_policy.act (ignored by a deterministic policy such as the LQR).
     """
 
     def __init__(
@@ -78,53 +77,80 @@ class PolicyImprover:
         pi_cfg,
         theta0: Optional[np.ndarray] = None,
         callback=None,
+        initial_policy: Optional[Policy] = None,
+        initial_behavior: Optional[Policy] = None,
+        rngs: Optional[dict] = None,
     ):
         self.phi, self.learner, self.behavior = phi, learner, behavior
         self.collect_fn, self.cfg, self.callback = collect_fn, pi_cfg, callback
         self.theta0 = np.zeros(phi.dim) if theta0 is None else np.asarray(theta0, float)
         self._greedy = GreedyPolicy(pi_cfg.selector, dict(pi_cfg.selector_kwargs))
         self.selector = self._greedy.selector
-        self._warned_double = (
-            False  # warn only once if the learner cannot use the second sample
+        self._warned_double = False
+        self.initial_policy = initial_policy
+        self.initial_behavior = (
+            initial_behavior if initial_behavior is not None else initial_policy
         )
+        self.rngs = rngs
+        if initial_policy is not None and rngs is None:
+            raise ValueError("initial_policy needs rngs (comp.rngs) to call act()")
 
     def greedy_policy(self, theta: np.ndarray) -> GreedyPolicy:
-        """Deterministic greedy policy for theta (what MC evaluation should evaluate)."""
         g = GreedyPolicy(self.cfg.selector, dict(self.cfg.selector_kwargs))
         g.bind(self.phi.q_fn(theta))
         return g
 
+    def policy(self, i: int, theta: np.ndarray) -> Policy:
+        """Policy 'at iteration i' for evaluation: i = 0 -> initial_policy (the baseline) if
+        given, else greedy(theta_i). Use this for row 0 of the performance curves."""
+        if i == 0 and self.initial_policy is not None:
+            return self.initial_policy
+        return self.greedy_policy(theta)
+
     def _bootstrap_actions(self, q_fn, X, Un):
-        """Bootstrap action u' at the next states X, following cfg.next_action.
-        X: (T, M, 3) next states, Un: (T, M) action the behavior took there -> (T, M).
-        """
         if self.cfg.next_action == "greedy":
-            return self.selector.select(q_fn, X)  # greedy for the current Q
+            return self.selector.select(q_fn, X)
         if self.cfg.next_action == "behavior":
-            return Un  # action actually taken by the behavior
+            return Un
         raise ValueError(f"unknown next_action '{self.cfg.next_action}'")
+
+    @staticmethod
+    def _act(policy: Policy, X: np.ndarray, rng) -> np.ndarray:
+        """policy.act on (T, M, 3) states -> (T, M)."""
+        return policy.act(X.reshape(-1, X.shape[-1]), rng).reshape(X.shape[:-1])
 
     def run(self) -> PIResult:
         cfg, theta = self.cfg, self.theta0.copy()
         thetas, history, traj = [theta.copy()], [], None
         for i in range(1, cfg.n_iter + 1):
             q_fn = self.phi.q_fn(theta)
+            first = i == 1 and self.initial_policy is not None  # evaluate the baseline
+
             if traj is None or cfg.data == "fresh":
-                self.behavior.bind(q_fn)
-                traj = self.collect_fn(
-                    self.behavior
-                )  # X (T,M,3), ... (+ Xn2, Un2, W2 if double_sample)
+                if first:
+                    beh = self.initial_behavior  # Q-free: nothing to bind
+                else:
+                    beh = self.behavior
+                    beh.bind(q_fn)
+                traj = self.collect_fn(beh)
 
-            # bootstrap action for the trajectory's next state x' (as before)
-            next_U = self._bootstrap_actions(q_fn, traj.Xn, traj.Un)  # (T, M)
+            # bootstrap actions: baseline policy at iteration 1, else the usual rule
+            if first:
+                next_U = self._act(self.initial_policy, traj.Xn, self.rngs["explore"])
+            else:
+                next_U = self._bootstrap_actions(q_fn, traj.Xn, traj.Un)  # (T, M)
 
-            # second next state x'' (same (x, u), independent noise): same rule, only if it was collected
             kwargs = {}
             if traj.double:
                 if getattr(self.learner, "uses_double_sample", False):
-                    kwargs["next_U2"] = self._bootstrap_actions(
-                        q_fn, traj.Xn2, traj.Un2
-                    )  # (T, M)
+                    if first:
+                        kwargs["next_U2"] = self._act(
+                            self.initial_policy, traj.Xn2, self.rngs["explore2"]
+                        )
+                    else:
+                        kwargs["next_U2"] = self._bootstrap_actions(
+                            q_fn, traj.Xn2, traj.Un2
+                        )
                 elif not self._warned_double:
                     warnings.warn(
                         f"data has a second next state but {type(self.learner).__name__} "

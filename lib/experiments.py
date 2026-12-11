@@ -141,25 +141,46 @@ def run_policy_evaluation(cfg, mode: str = "target") -> dict:
 
 
 def run_policy_iteration(cfg, progress=None) -> dict:
-    """Run PolicyImprover, then evaluate the greedy policy of every iterate by Monte Carlo.
+    """Run PolicyImprover, then evaluate the policy of every row by Monte Carlo.
 
-    Returns dict (REWARD units; n = n_iter + 1 iterates, row 0 = theta0, P start states):
+    Rows (n = n_iter + 1), with cfg.pi.start_from_target (the baseline case):
+        row 0   : the first policy (cfg.target, e.g. LQR) = baseline of the assessment.
+                  thetas[0] is theta0 (zeros) and is NOT the parameter of that policy.
+        row 1   : greedy(theta_1), theta_1 = Q^{first policy} fitted on data from
+                  cfg.pi.first_behavior (the first improvement)
+        row k>=2: greedy(theta_k), theta_k = Q^{row k-1 policy} (usual PI)
+    Without start_from_target, row 0 is greedy(theta0) as before.
+    Returns dict (REWARD units; P start states):
         comp, imp, ev, thetas (n, d) [cost parameters]
         ret (n, P), se (n, P)       discounted reward from each start state and its MC standard error
-        J (n,), J_se (n,)           weighted mean reward per iterate (unified indicator)
+        J (n,), J_se (n,)           weighted mean reward per row (unified indicator)
         clip (n, P), clip_J (n,)    clip rate per start state / weighted mean
         and when cfg.compare is set: delta (n, P), delta_se (n, P), dJ (n,), dJ_se (n,), win (n,),
-        ref_J (float); ref_name (str or None)
+        ref_v (P,), ref_J (float); ref_name (str or None)
     progress: optional callable(fraction in [0, 1]).
     """
     comp = build_components(cfg)
     ev = make_eval_set(cfg.eval, comp.eval_init)
+
+    init_pol = POLICIES.build(cfg.target) if cfg.pi.start_from_target else None
+    init_beh = None
+    if init_pol is not None:
+        if cfg.pi.first_behavior is not None:
+            init_beh = POLICIES.build(cfg.pi.first_behavior)
+        else:
+            warnings.warn(
+                "start_from_target without pi.first_behavior: the first data set has no "
+                "exploration (u = target(x)), Q(x, u) is not identifiable in u"
+            )
     imp = PolicyImprover(
         comp.phi,
         build_learner(cfg, comp),
         comp.behavior,
         make_collect_fn(cfg, comp),
         cfg.pi,
+        initial_policy=init_pol,
+        initial_behavior=init_beh,
+        rngs=comp.rngs,
     )
     res = imp.run()
 
@@ -169,7 +190,8 @@ def run_policy_iteration(cfg, progress=None) -> dict:
     )  # computed once, same noise
     reps = []
     for k, th in enumerate(res.thetas):
-        reps.append(policy_report(ev, imp.greedy_policy(th), ref_res))
+        # row 0 -> the first policy (baseline) if there is one, else greedy(theta_k)
+        reps.append(policy_report(ev, imp.policy(k, th), ref_res))
         if progress:
             progress((k + 1) / len(res.thetas))
     stack = lambda key: np.array([r[key] for r in reps])
@@ -206,5 +228,5 @@ def rollout_greedy(
     states drawn by the EVALUATION sampler (cfg.eval_init: stratified, so edges are represented).
     Returns data.Trajectories (X (T, n_traj, 3), U (T, n_traj), C (T, n_traj) in COST; plots.py shows -C).
     """
-    pol = result["imp"].greedy_policy(result["thetas"][iteration])
+    pol = result["imp"].policy(iteration, result["thetas"][iteration])
     return collect(pol, horizon, n_traj, result["comp"].eval_init, make_rngs(seed))

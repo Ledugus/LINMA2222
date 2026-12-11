@@ -102,6 +102,8 @@ class PIConfig:
         "greedy"  # "greedy": evaluate the greedy policy; "behavior": use traj.Un
     )
     warm_start: bool = True  # pass the previous theta as theta0 to the learner
+    start_from_target: bool = True  # iteration 1 evaluates cfg.target
+    first_behavior: Optional[ComponentSpec] = None
     selector: str = DEFAULT_SELECTOR
     selector_kwargs: Dict[str, Any] = field(default_factory=dict)
 
