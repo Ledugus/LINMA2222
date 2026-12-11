@@ -12,6 +12,9 @@ DEFAULT_T, DEFAULT_M, EPISODE_SIZE = (
     50,
 )  # M = 1: sequential learners need one chain
 
+# LQR
+DEFAULT_MARGIN = 1.001
+
 # policy iteration
 DEFAULT_N_ITER = 10
 DEFAULT_SELECTOR = "quadratic_in_u"

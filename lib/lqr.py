@@ -16,8 +16,8 @@ from scipy.linalg import solve_discrete_are
 
 from env import F, G, GAMMA, RHO
 from policies import POLICIES, Policy
+from defaults import DEFAULT_MARGIN
 
-MARGIN = 1.5  # default lam = MARGIN * lam_threshold()
 N_FREQ = 4001  # frequency grid size for the threshold
 
 # stage cost  x'Qx + 2 x'S u + R u^2   (ordering x = [q, za, zu]); R = lam is added later
@@ -61,7 +61,7 @@ def lam_threshold(rho: float = RHO, n_freq: int = N_FREQ) -> float:
 
 
 def lqr_gain(
-    lam: float | None = None, rho: float = RHO, margin: float = MARGIN
+    lam: float | None = None, rho: float = RHO, margin: float = DEFAULT_MARGIN
 ) -> np.ndarray:
     """Gain K (3,) of u = -K [q, za, zu] for the penalty lam (default margin * lam_threshold()).
 
@@ -100,7 +100,7 @@ class LQRPolicy(Policy):
           margin: factor above the threshold, used only if lam is None.
     """
 
-    def __init__(self, lam: float | None = None, margin: float = MARGIN):
+    def __init__(self, lam: float | None = None, margin: float = DEFAULT_MARGIN):
         self.lam = margin * lam_threshold() if lam is None else float(lam)
         self.K = lqr_gain(self.lam)  # (3,)
 
@@ -108,6 +108,6 @@ class LQRPolicy(Policy):
         return -(np.asarray(X) @ self.K)  # (...)
 
 
-def lqr_policy(lam: float | None = None, margin: float = MARGIN) -> LQRPolicy:
+def lqr_policy(lam: float | None = None, margin: float = DEFAULT_MARGIN) -> LQRPolicy:
     """Convenience constructor, same arguments as LQRPolicy."""
     return LQRPolicy(lam, margin)
