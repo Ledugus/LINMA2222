@@ -31,12 +31,13 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
-import features, policies, stepsizes, learners, lqr, configs_examples  # noqa: F401  (fill the registries)
+import features, policies, stepsizes, learners, lqr, configs_examples
 import config_io
 import experiments
 import figures
 from config import (
     FEATURES,
+    INITS,
     POLICIES,
     ExperimentConfig,
     build_components,
@@ -114,26 +115,35 @@ def save_config(cfg: ExperimentConfig, path) -> Path:
     return path
 
 
-def validate(cfg: ExperimentConfig) -> None:
+def validate(cfg: ExperimentConfig, experiment: Optional[str] = None) -> None:
     """Raise if the config cannot run: unknown component, bad parameter, learner/policy construction
     errors (e.g. an LQR penalty below its threshold), fewer start states than strata...
+    experiment=None checks the general part only; "evaluation" / "iteration" also check cfg.pe / cfg.pi.
     """
     comp = build_components(cfg)
     build_learner(cfg, comp)
-    POLICIES.build(cfg.target)
-    if cfg.pi.start_from_target and cfg.pi.first_behavior is not None:
-        POLICIES.build(
-            cfg.pi.first_behavior
-        )  # Q-free exploration of the first data set
-    comp.eval_init.weights(cfg.eval.n_points)
-    experiments.build_compare(cfg)
+    if experiment is None:
+        return
+    if experiment not in EXPERIMENTS:
+        raise ValueError(
+            f"experiment must be None or one of {EXPERIMENTS}, got '{experiment}'"
+        )
+    sec = cfg.pe if experiment == "evaluation" else cfg.pi
+    if experiment == "evaluation":
+        POLICIES.build(cfg.pe.target)
+        POLICIES.build(cfg.pe.behavior)
+    elif cfg.pi.first_policy is not None:
+        POLICIES.build(cfg.pi.first_policy)
+    INITS.build(sec.eval_init).weights(sec.eval.n_points)
+    if sec.compare is not None:
+        POLICIES.build(sec.compare)
 
 
 # ----------------------------------------------------------------------------- running
 def run(
     config: ConfigLike,
     experiment: str = "evaluation",
-    mode: str = "target",
+    mode: Optional[str] = None,
     overrides: Optional[dict] = None,
     progress: Optional[Callable[[float], None]] = None,
 ) -> "Result":
@@ -143,8 +153,8 @@ def run(
                     Monte Carlo (and report the performance J of the evaluated policy);
                 "iteration": policy iteration, then Monte Carlo evaluation of every row. With
                     cfg.pi.start_from_target, row 0 is the first policy (cfg.target), the baseline.
-    mode (evaluation only): "target" evaluates cfg.target with data from cfg.behavior;
-                "behavior" evaluates the behavior policy itself (bootstrap with its own next action).
+    mode (evaluation only, default cfg.pe.mode): "target" evaluates cfg.pe.target with data from
+                cfg.pe.behavior; "behavior" evaluates the behavior policy itself (bootstrap with its own action).
     overrides: dotted-path changes applied to the config first, e.g. {"eval.n_mc": 500}.
     progress: optional callable(fraction in [0, 1]) (iteration only).
     """
@@ -154,8 +164,9 @@ def run(
     print("Running config : ", cfg.name)
     if overrides:
         cfg = override(cfg, **overrides)
-    validate(cfg)
+    validate(cfg, experiment)
     if experiment == "evaluation":
+        mode = mode or cfg.pe.mode
         return Result(
             experiment, cfg, experiments.run_policy_evaluation(cfg, mode), mode
         )
@@ -169,7 +180,7 @@ def run_sweep(
     grid: Dict[str, list],
     seeds: Iterable[int] = (0,),
     experiment: str = "evaluation",
-    mode: str = "target",
+    mode: Optional[str] = None,
     progress: Optional[Callable[[float], None]] = None,
 ) -> List["Result"]:
     """Run the Cartesian product of `grid` ({"dotted.path": [values]}) x seeds, e.g.
@@ -213,10 +224,9 @@ class Result:
     # ---- baseline
     @property
     def has_baseline(self) -> bool:
-        """True for an iteration run whose row 0 is the first policy (pi.start_from_target):
-        row 0 = cfg.target (baseline), row k >= 1 = greedy(theta_k)."""
-        imp = self.raw.get("imp") if self.kind == "iteration" else None
-        return imp is not None and getattr(imp, "initial_policy", None) is not None
+        """True for an iteration run whose row 0 is the first policy (cfg.pi.first_policy is set):
+        row 0 = that policy (baseline), row k >= 1 = greedy(theta_k)."""
+        return self.kind == "iteration" and self.config.pi.first_policy is not None
 
     # ---- numbers
     def summary(self) -> dict:
@@ -232,7 +242,7 @@ class Result:
         out = dict(
             name=cfg.name,
             experiment=self.kind,
-            config_hash=config_hash(cfg),
+            config_hash=config_hash(cfg, self.kind),
             seed=cfg.seed,
         )
         if self.kind == "evaluation":
@@ -316,7 +326,7 @@ class Result:
         r = self.raw
         n = len(r["J"])
         first = (
-            f"baseline ({self.config.target.name})"
+            f"baseline ({self.config.pi.first_policy.name})"
             if self.has_baseline
             else "greedy(theta_0)"
         )

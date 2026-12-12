@@ -3,10 +3,17 @@
 For every component (features, policy, init sampler, learner, step size) the widgets are
 built from the constructor signature: the parameter names and default values (which come
 from defaults.py) decide the widget type. New components registered later appear
-automatically. Widget state lives in st.session_state under keys "cfg.<path>".
+automatically. Widget state lives in st.session_state under keys "cfg.<path>" (the path of the
+field in the ExperimentConfig, e.g. "cfg.pe.eval.n_mc", "cfg.pi.explore.kind").
 
-    cfg = config_form()          # draws the form, returns the current ExperimentConfig
-    apply_config(cfg)            # fills the form from a config (use in a button callback)
+Form blocks (each draws widgets and returns a dict of ExperimentConfig fields):
+    general_form()   name, seed                                  (above the tabs)
+    learning_form()  features, learner, stepsize                 (General tab, left)
+    data_form()      init, env, data                             (General tab, right)
+    pe_form()        pe  = PEConfig: target, behavior, mode, eval start states, MC, compare
+    pi_form()        pi  = PIConfig: loop, first policy, exploration, advanced, eval start states, MC, compare
+    assemble(*dicts) -> ExperimentConfig
+    apply_config(cfg)  fills the whole form from a config (use in a button callback)
 """
 
 from __future__ import annotations
@@ -18,7 +25,6 @@ import math
 import streamlit as st
 
 import defaults
-from defaults import EXPAND_DEFAULT
 from config import (
     FEATURES,
     INITS,
@@ -26,10 +32,12 @@ from config import (
     POLICIES,
     STEPSIZES,
     ComponentSpec,
-    EnvConfig,
     DataConfig,
+    EnvConfig,
     EvalConfig,
     ExperimentConfig,
+    ExploreConfig,
+    PEConfig,
     PIConfig,
 )
 from policies import SELECTORS
@@ -51,6 +59,10 @@ OPTIONAL_DEFAULTS = {
     "restart_every": 200,
     "record_every": 1000,
 }  # None-able ints: value when enabled
+OPTIONAL_SPECS = {
+    "compare",
+    "first_policy",
+}  # None-able components: a checkbox "<key>.on"
 FALLBACK = {
     "sigma": getattr(defaults, "DEFAULT_SIGMA_U", 50.0)
 }  # params without a default value
@@ -58,8 +70,6 @@ GRID_K = getattr(defaults, "DEFAULT_GRID_K", 101)
 CHOICES = {  # finite options -> dropdown
     "za": lambda: ["stationary", "zero"],
     "selector": lambda: sorted(SELECTORS),
-    "data": lambda: ["fixed", "fresh"],
-    "next_action": lambda: ["greedy", "behavior"],
 }
 RANGES = {  # (min, max); None = unbounded
     "lam": (0.0, 1.0),
@@ -68,6 +78,9 @@ RANGES = {  # (min, max); None = unbounded
     "power": (0.5, 1.0),
     "sigma": (0.0, None),
     "zu_std": (0.0, None),
+    "noise_scale": (0.0, None),
+    "decay": (0.0, 1.0),
+    "floor": (0.0, 1.0),
     "T": (1, None),
     "M": (1, None),
     "n_points": (1, None),
@@ -75,7 +88,25 @@ RANGES = {  # (min, max); None = unbounded
     "horizon": (1, None),
     "n_iter": (1, None),
     "seed": (0, None),
-    "noise_scale": (0.0, None),
+}
+
+# --- labels of the radio buttons ------------------------------------------------------
+MODE_LABELS = {
+    "target": "target policy (data from the behavior policy, bootstrap with the target: off-policy)",
+    "behavior": "behavior policy itself (bootstrap with its own next action: on-policy)",
+}
+DATA_MODE_LABELS = {
+    "fresh": "fresh: new data at every iteration (the behavior follows the policy)",
+    "fixed": "fixed: the data of iteration 1 are reused",
+}
+NEXT_ACTION_LABELS = {
+    "greedy": "greedy: evaluate the current policy (off-policy)",
+    "behavior": "behavior: evaluate the exploring policy itself (on-policy)",
+}
+EXPLORE_LABELS = {
+    "greedy": "full greedy (no exploration)",
+    "epsilon": "ε-greedy",
+    "gaussian": "Gaussian around the greedy action",
 }
 
 
@@ -97,6 +128,12 @@ def _float_step(v: float) -> float:
 
 def _bound(x, cast):
     return None if x is None else cast(x)
+
+
+def _default(cls, name):
+    """Default value of a dataclass field."""
+    f = next(f for f in dataclasses.fields(cls) if f.name == name)
+    return f.default if f.default is not dataclasses.MISSING else f.default_factory()
 
 
 def _widget(key: str, name: str, default):
@@ -135,12 +172,27 @@ def _widget(key: str, name: str, default):
                 key=key,
             )
         )
-    if isinstance(default, (tuple, list)):  # e.g. q_range, x0: one input per entry
+    if isinstance(default, (tuple, list)):  # e.g. q_range, q_cuts: one input per entry
         return tuple(
             _widget(f"{key}.{i}", f"{name}[{i}]", v) for i, v in enumerate(default)
         )
     _ensure(key, str(default), str)
     return st.text_input(name, key=key)
+
+
+def _radio(key: str, label: str, options, default, labels=None, help=None) -> str:
+    """Horizontal radio; the state value is the option itself (labels only change the display)."""
+    _ensure(key, default)
+    if st.session_state[key] not in options:
+        st.session_state[key] = default
+    return st.radio(
+        label,
+        list(options),
+        key=key,
+        horizontal=True,
+        help=help,
+        format_func=(lambda o: labels.get(o, o)) if labels else str,
+    )
 
 
 def _optional(key: str, name: str, on_value: int):
@@ -180,11 +232,15 @@ def _selector_kwargs(prefix: str, selector: str) -> dict:
 
 # ----------------------------------------------------------------------------- components
 def component_form(
-    label: str, registry, prefix: str, default_name: str | None = None
+    label: str,
+    registry,
+    prefix: str,
+    default_name: str | None = None,
+    nested_defaults: dict | None = None,
 ) -> ComponentSpec:
     """Dropdown for the component type + one input per constructor parameter. Policy-valued
-    parameters (`base`, `other`) get a nested bordered sub-form. Returns a ComponentSpec.
-    """
+    parameters (`base`, `other`) get a nested bordered sub-form (default type from NESTED, overridable
+    with `nested_defaults`). Returns a ComponentSpec."""
     names = sorted(registry._items)
     kname = f"{prefix}.name"
     _ensure(kname, default_name if default_name in names else names[0])
@@ -193,13 +249,14 @@ def component_form(
     name = st.selectbox(label, names, key=kname)
     cls = registry._items[name]
     sub = f"{prefix}[{name}]"  # parameter keys depend on the chosen type
+    nd = {**NESTED, **(nested_defaults or {})}
 
     scalars, nested = [], []
     sig = inspect.signature(cls).parameters
     for p in sig.values():
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.name in HIDDEN:
             continue
-        if registry.kind == "policy" and p.name in NESTED:
+        if registry.kind == "policy" and p.name in nd:
             nested.append(p.name)
         else:
             default = FALLBACK.get(p.name, 0.0) if p.default is p.empty else p.default
@@ -211,44 +268,53 @@ def component_form(
     for pname in nested:
         with st.container(border=True):
             params[pname] = component_form(
-                pname, POLICIES, f"{sub}.{pname}", NESTED[pname]
+                pname, POLICIES, f"{sub}.{pname}", nd[pname], nested_defaults
             )
     return ComponentSpec(name, params)
 
 
-def dataclass_form(cls, prefix: str):
-    """Inputs for a config dataclass (DataConfig, EvalConfig, PIConfig) from its field defaults."""
-    items = []
-    for f in dataclasses.fields(cls):
-        if f.name in HIDDEN:
-            continue
-        d = f.default if f.default is not dataclasses.MISSING else f.default_factory()
-        items.append((f.name, d))
-    vals = _scalars_form(prefix, items)
-    if cls is PIConfig:
-        vals["selector_kwargs"] = _selector_kwargs(prefix, vals["selector"])
-    return cls(**vals)
+def dataclass_form(cls, prefix: str, skip=()):
+    """Inputs for a config dataclass made of scalars (EnvConfig, DataConfig, EvalConfig), from the
+    field defaults."""
+    items = [
+        (f.name, _default(cls, f.name))
+        for f in dataclasses.fields(cls)
+        if f.name not in HIDDEN and f.name not in skip
+    ]
+    return cls(**_scalars_form(prefix, items))
 
 
-# ----------------------------------------------------------------------------- form blocks
-def _spec_expanders(items) -> dict:
-    """items: [(field, title, registry, default_name)]. One collapsed expander per component spec."""
+def _spec_expanders(
+    items, prefix: str = PREFIX, nested_defaults: dict | None = None
+) -> dict:
+    """items: [(field, title, registry, default_name)]. One collapsed expander per component spec,
+    widget keys "<prefix>.<field>...". Returns {field: ComponentSpec}."""
     specs = {}
     for field, title, registry, default_name in items:
-        with st.expander(title, expanded=EXPAND_DEFAULT):
+        with st.expander(title, expanded=False):
             specs[field] = component_form(
-                "type", registry, f"{PREFIX}.{field}", default_name
+                "type", registry, f"{prefix}.{field}", default_name, nested_defaults
             )
     return specs
 
 
-def _dataclass_expander(title: str, cls, field: str):
-    with st.expander(title, expanded=EXPAND_DEFAULT):
-        return dataclass_form(cls, f"{PREFIX}.{field}")
+def _dataclass_expander(title: str, cls, prefix: str, skip=()):
+    with st.expander(title, expanded=False):
+        return dataclass_form(cls, prefix, skip)
 
 
+def _optional_spec(label: str, key: str, default_name: str, default_on: bool = False):
+    """Checkbox "<key>.on" + a policy form; returns a ComponentSpec or None when unchecked."""
+    _ensure(f"{key}.on", default_on, bool)
+    if not st.checkbox(label, key=f"{key}.on"):
+        return None
+    with st.container(border=True):
+        return component_form("type", POLICIES, key, default_name)
+
+
+# ----------------------------------------------------------------------------- General tab
 def general_form() -> dict:
-    """Name and seed, shown above the tabs (shared by the config and run panels)."""
+    """Name and seed, shown above the tabs (shared by all panels)."""
     c1, c2 = st.columns([3, 1])
     _ensure(f"{PREFIX}.name", "experiment", str)
     _ensure(f"{PREFIX}.seed", 0, int)
@@ -258,56 +324,205 @@ def general_form() -> dict:
 
 
 def learning_form() -> dict:
-    """Learning side, in this order: features, learner, step size, policy iteration."""
-    out = _spec_expanders(
+    """Learning side: features, learner (lambda is its parameter), step size."""
+    return _spec_expanders(
         [
             ("features", "Features", FEATURES, None),
             ("learner", "Learner", LEARNERS, None),
             ("stepsize", "Step size (TD and Q(λ) only)", STEPSIZES, None),
         ]
     )
-    return out
 
 
 def data_form() -> dict:
-    """Data side, in this order: initial states, data collection, behavior policy."""
+    """Data side: initial states (data collection), environment, data collection numbers."""
     out = _spec_expanders([("init", "Initial states", INITS, None)])
-    out["env"] = _dataclass_expander("Environment", EnvConfig, "env")
-    out["data"] = _dataclass_expander("Data collection", DataConfig, "data")
-    out.update(_spec_expanders([("behavior", "Behavior policy", POLICIES, None)]))
+    out["env"] = _dataclass_expander("Environment", EnvConfig, f"{PREFIX}.env")
+    out["data"] = _dataclass_expander("Data collection", DataConfig, f"{PREFIX}.data")
     return out
 
 
-def compare_form() -> dict:
-    """Optional comparison policy (paired delta). Returns {"compare": ComponentSpec | None}."""
-    _ensure(f"{PREFIX}.compare.on", False, bool)
-    if not st.checkbox("Compare with policy (paired Δ)", key=f"{PREFIX}.compare.on"):
-        return {"compare": None}
-    with st.container(border=True):
-        return {
-            "compare": component_form("type", POLICIES, f"{PREFIX}.compare", "constant")
-        }
-
-
-def run_form() -> dict:
-    """Run side: target policy (default lqr), comparison policy, start states and MC settings."""
+# ----------------------------------------------------------------------------- Policy evaluation tab
+def pe_form() -> dict:
+    """Policy evaluation: target, behavior, what to evaluate, comparison; evaluation states and MC.
+    Returns {"pe": PEConfig}."""
+    P, d = f"{PREFIX}.pe", PEConfig()
     c1, c2 = st.columns(2)
     with c1:
-        out = _spec_expanders([("target", "Target policy", POLICIES, "lqr")])
-        out["pi"] = _dataclass_expander("Policy iteration", PIConfig, "pi")
-        out.update(compare_form())
+        out = _spec_expanders([("target", "Target policy", POLICIES, "lqr")], P)
+        out.update(
+            _spec_expanders(
+                [
+                    (
+                        "behavior",
+                        "Behavior policy (data collection; it has no Q, so use lqr or constant as base)",
+                        POLICIES,
+                        "epsilon",
+                    )
+                ],
+                P,
+                nested_defaults={"base": "lqr"},
+            )
+        )
+        out["mode"] = _radio(
+            f"{P}.mode", "Evaluated policy", list(MODE_LABELS), d.mode, MODE_LABELS
+        )
+        out["compare"] = _optional_spec(
+            "Compare with policy (paired Δ)", f"{P}.compare", "constant"
+        )
     with c2:
         out.update(
             _spec_expanders(
-                [("eval_init", "Evaluation start states", INITS, "stratified")]
+                [("eval_init", "Evaluation start states", INITS, "stratified")], P
             )
         )
         out["eval"] = _dataclass_expander(
-            "Evaluation (Monte Carlo)", EvalConfig, "eval"
+            "Evaluation (Monte Carlo)", EvalConfig, f"{P}.eval"
         )
-    return out
+    return {"pe": PEConfig(**out)}
 
 
+# ----------------------------------------------------------------------------- Policy iteration tab
+def explore_form(prefix: str) -> ExploreConfig:
+    """Exploration of the iteration behavior. All inputs stay visible (the irrelevant ones are
+    disabled), so their values survive a change of kind."""
+    d = ExploreConfig()
+    kind = _radio(
+        f"{prefix}.kind",
+        "Behavior around the current policy",
+        list(EXPLORE_LABELS),
+        d.kind,
+        EXPLORE_LABELS,
+    )
+    if kind == "greedy":
+        st.caption(
+            "No exploration: u = π(x), so Q(x, u) is not identifiable in u and the least-squares "
+            "fit is degenerate. Use only to see the effect."
+        )
+    explores = kind != "greedy"
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        _ensure(f"{prefix}.eps", d.eps, float)
+        eps = float(
+            st.number_input(
+                "eps",
+                0.0,
+                1.0,
+                step=0.05,
+                format="%g",
+                key=f"{prefix}.eps",
+                disabled=kind != "epsilon",
+                help="Probability of replacing the action by a uniform feasible one.",
+            )
+        )
+    with c2:
+        _ensure(f"{prefix}.sigma", d.sigma, float)
+        sigma = float(
+            st.number_input(
+                "sigma",
+                0.0,
+                step=1.0,
+                format="%g",
+                key=f"{prefix}.sigma",
+                disabled=kind != "gaussian",
+                help="Std of the Gaussian noise added to the action (units of u).",
+            )
+        )
+    with c3:
+        schedule = _radio(
+            f"{prefix}.schedule",
+            "Schedule over the iterations",
+            ["constant", "decreasing"],
+            d.schedule,
+            help="Decreasing: strength × max(decay^(i-1), floor) at iteration i.",
+        )
+    c4, c5, _ = st.columns(3)
+    dec = explores and schedule == "decreasing"
+    with c4:
+        _ensure(f"{prefix}.decay", d.decay, float)
+        decay = float(
+            st.number_input(
+                "decay",
+                0.0,
+                1.0,
+                step=0.05,
+                format="%g",
+                key=f"{prefix}.decay",
+                disabled=not dec,
+            )
+        )
+    with c5:
+        _ensure(f"{prefix}.floor", d.floor, float)
+        floor = float(
+            st.number_input(
+                "floor",
+                0.0,
+                1.0,
+                step=0.05,
+                format="%g",
+                key=f"{prefix}.floor",
+                disabled=not dec,
+                help="Fraction of the initial strength kept at the end.",
+            )
+        )
+    return ExploreConfig(kind, eps, sigma, schedule, decay, floor)
+
+
+def pi_form() -> dict:
+    """Policy iteration: loop, first policy, exploration, advanced; evaluation states and MC.
+    Returns {"pi": PIConfig}."""
+    P, d = f"{PREFIX}.pi", PIConfig()
+    out = {}
+    c1, c2 = st.columns(2)
+    with c1:
+        with st.expander("Loop", expanded=False):
+            out["n_iter"] = _widget(f"{P}.n_iter", "n_iter", d.n_iter)
+            out["data_mode"] = _radio(
+                f"{P}.data_mode",
+                "Data",
+                list(DATA_MODE_LABELS),
+                d.data_mode,
+                DATA_MODE_LABELS,
+            )
+            out["next_action"] = _radio(
+                f"{P}.next_action",
+                "Evaluated policy at each iteration",
+                list(NEXT_ACTION_LABELS),
+                d.next_action,
+                NEXT_ACTION_LABELS,
+            )
+        with st.expander(
+            "First policy (evaluated at iteration 1, with the same exploration)",
+            expanded=False,
+        ):
+            out["first_policy"] = _optional_spec(
+                "Start from a given policy (the baseline, row 0 of the results)",
+                f"{P}.first_policy",
+                "lqr",
+                default_on=d.first_policy is not None,
+            )
+        with st.expander("Exploration (around the current policy)", expanded=False):
+            out["explore"] = explore_form(f"{P}.explore")
+        with st.expander("Advanced", expanded=False):
+            out["selector"] = _widget(f"{P}.selector", "selector", d.selector)
+            out["selector_kwargs"] = _selector_kwargs(P, out["selector"])
+            out["warm_start"] = _widget(f"{P}.warm_start", "warm_start", d.warm_start)
+    with c2:
+        out.update(
+            _spec_expanders(
+                [("eval_init", "Evaluation start states", INITS, "stratified")], P
+            )
+        )
+        out["eval"] = _dataclass_expander(
+            "Evaluation (Monte Carlo)", EvalConfig, f"{P}.eval"
+        )
+        out["compare"] = _optional_spec(
+            "Compare with policy (paired Δ)", f"{P}.compare", "constant"
+        )
+    return {"pi": PIConfig(**out)}
+
+
+# ----------------------------------------------------------------------------- assembling
 def assemble(*parts: dict) -> ExperimentConfig:
     """Merge the dicts returned by the form blocks into an ExperimentConfig."""
     merged = {}
@@ -317,12 +532,24 @@ def assemble(*parts: dict) -> ExperimentConfig:
 
 
 # ----------------------------------------------------------------------------- loading a config
+def _shallow(obj) -> dict:
+    """{field: value} of a dataclass, WITHOUT converting nested dataclasses/specs to dicts."""
+    return {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
+
+
 def _set_values(prefix: str, values: dict) -> None:
+    """Write config values into the widget keys "<prefix>.<field>" (recursive)."""
     ss = st.session_state
     for k, v in values.items():
         key = f"{prefix}.{k}"
-        if isinstance(v, ComponentSpec):
+        if k in OPTIONAL_SPECS:
+            ss[f"{key}.on"] = v is not None
+            if v is not None:
+                _set_spec(key, v)
+        elif isinstance(v, ComponentSpec):
             _set_spec(key, v)
+        elif dataclasses.is_dataclass(v):
+            _set_values(key, _shallow(v))
         elif k == "selector_kwargs":
             if v and "K" in v:
                 ss[f"{prefix}.K"] = int(v["K"])
@@ -349,20 +576,6 @@ def apply_config(cfg: ExperimentConfig) -> None:
     """
     for k in [k for k in st.session_state if str(k).startswith(PREFIX + ".")]:
         del st.session_state[k]
-    st.session_state[f"{PREFIX}.name"] = cfg.name
-    st.session_state[f"{PREFIX}.seed"] = int(cfg.seed)
-    for field in (
-        "features",
-        "behavior",
-        "init",
-        "eval_init",
-        "learner",
-        "stepsize",
-        "target",
-    ):
-        _set_spec(f"{PREFIX}.{field}", getattr(cfg, field))
-    for field in ("data", "eval", "pi", "env"):
-        _set_values(f"{PREFIX}.{field}", dataclasses.asdict(getattr(cfg, field)))
-    st.session_state[f"{PREFIX}.compare.on"] = cfg.compare is not None
-    if cfg.compare is not None:
-        _set_spec(f"{PREFIX}.compare", cfg.compare)
+    _set_values(
+        PREFIX, _shallow(cfg)
+    )  # name, seed, specs, env, data, pe.*, pi.* (recursive)

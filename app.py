@@ -12,7 +12,7 @@ import config_io as cio
 import figures
 
 st.set_page_config(page_title="RL experiments", layout="wide")
-PE, PI = "Policy evaluation (vs Monte Carlo)", "Policy iteration"
+TITLES = {"evaluation": "Policy evaluation", "iteration": "Policy iteration"}
 
 
 # ----------------------------------------------------------------------------- config sources
@@ -50,46 +50,69 @@ if "form_initialized" not in st.session_state:  # first run: start from an examp
 
 # ----------------------------------------------------------------------------- layout: widgets
 cfg_top = st.container()  # load / save / status, filled below
-general = cf.general_form()  # name and seed, shared by both tabs
-tab_cfg, tab_run = st.tabs(["Configs", "Run"])
+general = cf.general_form()  # name and seed, shared by all tabs
+tab_gen, tab_pe, tab_pi = st.tabs(
+    ["General", TITLES["evaluation"], TITLES["iteration"]]
+)
 
-with tab_cfg:
+with tab_gen:
     left, right = st.columns(2)
     with left:
         st.subheader("Learning")
         learning = cf.learning_form()
     with right:
-        st.subheader("Data")
+        st.subheader("Data and environment")
         data = cf.data_form()
 
-with tab_run:
+with tab_pe:
     st.subheader("Policies and evaluation")
-    run_part = cf.run_form()
-    run_area = st.container()  # experiment controls, filled below
+    pe = cf.pe_form()
+    pe_area = st.container()  # run + results, filled below
+
+with tab_pi:
+    st.subheader("Loop, exploration and evaluation")
+    pi = cf.pi_form()
+    pi_area = st.container()
 
 # ----------------------------------------------------------------------------- config from all widgets
-cfg = cf.assemble(general, learning, data, run_part)
-try:
-    api.validate(cfg)
-    err = None
-except Exception as e:
-    err = f"{type(e).__name__}: {e}"
+cfg = cf.assemble(general, learning, data, pe, pi)
+
+
+def _check(exp):
+    """First line of the error of the config for one experiment (None: valid; exp None: general part only)."""
+    try:
+        api.validate(cfg, exp)
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}".splitlines()[0][:300]
+
+
+err_gen = _check(None)
+errs = {
+    "evaluation": err_gen or _check("evaluation"),
+    "iteration": err_gen or _check("iteration"),
+}
 
 with cfg_top:
     c1, c2, c3 = st.columns([3, 1, 1], vertical_alignment="bottom")
     c1.selectbox("Load config", list(sources), key="load_choice")
     c2.button("Load", on_click=_load, use_container_width=True)
-    if c3.button("Save…", use_container_width=True, disabled=err is not None):
+    any_err = any(errs.values())
+    if c3.button("Save…", use_container_width=True, disabled=any_err):
         save_dialog(cfg)
     if "save_msg" in st.session_state:
         st.success(st.session_state.pop("save_msg"))
-    if err:
-        st.error(err.splitlines()[0][:300])
+    if err_gen:
+        st.error(f"General: {err_gen}")
     else:
-        st.success(f"valid config '{cfg.name}'")
+        for exp, e in errs.items():
+            if e:
+                st.error(f"{TITLES[exp]}: {e}")
+        if not any_err:
+            st.success(f"valid config '{cfg.name}'")
 
 
-# ----------------------------------------------------------------------------- run panel
+# ----------------------------------------------------------------------------- run areas
 def show(fig, filename):
     """Draw a figure with a 'Save as PNG' download button under it."""
     st.pyplot(fig)
@@ -107,7 +130,11 @@ def show(fig, filename):
 def indicators(s):
     """Row of headline numbers from Result.summary()."""
     c1, c2, c3, c4 = st.columns(4)
-    note = f"{s['J'] - s['J_first']:+.3g} vs iteration 0" if "J_first" in s else None
+    note = None
+    if "J_first" in s:
+        note = f"{s['J'] - s['J_first']:+.3g} vs " + (
+            "baseline (row 0)" if s.get("baseline") else "iteration 0"
+        )
     c1.metric(
         "Mean reward J",
         f"{s['J']:.4g}",
@@ -133,86 +160,96 @@ def indicators(s):
         c4.metric("Start states won", f"{s['win']:.0%}")
 
 
-with run_area:
-    if err:
-        st.info("Fix the config (see the status at the top of the page).")
-        st.stop()
-
-    kind = st.radio("Experiment", [PE, PI], horizontal=True)
-    exp = "evaluation" if kind == PE else "iteration"
+def show_results(res, exp, chosen, ids):
+    st.subheader(f"Results: {res.config.name}")
+    s = res.summary()
+    indicators(s)
+    it, n_steps, n_traj = None, 200, 5
     if exp == "evaluation":
-        mode = st.radio(
-            "Evaluated policy",
-            ["target", "behavior"],
-            horizontal=True,
-            format_func=lambda m: (
-                "target policy (data from the behavior policy)"
-                if m == "target"
-                else "behavior policy itself (bootstrap with its own action)"
-            ),
-        )
-        st.caption(
-            f"Config '{cfg.name}': {cfg.eval.n_points} start states, "
-            f"{cfg.eval.n_mc} MC rollouts, horizon {cfg.eval.horizon}."
+        st.write(
+            f"Q fit: relative RMSE {s['q_rel_rmse']:.3g}  |  RMSE {s['q_rmse']:.3g}  |  "
+            f"bias {s['q_bias']:.3g} (>0: reward overestimated)"
         )
     else:
-        mode = None
+        it = st.slider(
+            "Row (per start state and trajectories; 0 = baseline if there is one)",
+            0,
+            s["n_iter"],
+            s["n_iter"],
+            key="iter_row",
+        )
+        if "trajectories" in chosen:
+            t2, t3 = st.columns(2)
+            n_steps = int(
+                t2.number_input("Steps", 10, 2000, 200, step=50, key="traj_steps")
+            )
+            n_traj = int(t3.number_input("Trajectories", 1, 50, 5, key="traj_n"))
+    st.dataframe(res.table(it).round(4))
+    if exp == "iteration":
+        with st.expander("Per-iteration numbers"):
+            st.dataframe(res.curve().round(4))
+    avail = res.plots()  # what this result actually contains
+    if "delta" in chosen and "delta" not in avail:
+        st.info(
+            "This result was computed without a comparison policy: run again to see the paired Δ."
+        )
+    for pid in [p for p in ids if p in chosen and p in avail]:
+        show(
+            res.figure(pid, it, n_steps, n_traj),
+            figures.file_name(exp, pid, it, res.config.name),
+        )
+
+
+def run_section(exp):
+    """Run button, plot choice and results of one experiment (each tab keeps its own result)."""
+    sec = cfg.pe if exp == "evaluation" else cfg.pi
+    if errs[exp]:
+        st.info(
+            f"Fix the config first (see the status at the top of the page): {errs[exp]}"
+        )
+        return
+    ev = sec.eval
+    if exp == "evaluation":
         st.caption(
-            f"Config '{cfg.name}': {cfg.pi.n_iter} iterations, {cfg.eval.n_points} start states, "
-            f"{cfg.eval.n_mc} MC rollouts, horizon {cfg.eval.horizon}."
+            f"{ev.n_points} start states, {ev.n_mc} MC rollouts, horizon {ev.horizon}; "
+            f"evaluating the {sec.mode} policy."
+        )
+    else:
+        st.caption(
+            f"{sec.n_iter} iterations, {ev.n_points} start states, {ev.n_mc} MC rollouts, "
+            f"horizon {ev.horizon}; exploration: {sec.explore.kind}."
         )
     ids = list(figures.PLOTS[exp])
-    if exp == "iteration" and cfg.compare is None:
+    if exp == "iteration" and sec.compare is None and "delta" in ids:
         ids.remove("delta")
     chosen = st.multiselect(
         "Plots", ids, default=ids, format_func=figures.PLOTS[exp].get
     )
 
-    if st.button("Run", type="primary"):
-        if exp == "evaluation":
-            with st.spinner("running..."):
-                st.session_state.result = api.run(cfg, exp, mode)
-        else:
-            bar = st.progress(
-                0.0,
-                text="Policy iteration, then Monte Carlo evaluation of each iterate",
-            )
-            st.session_state.result = api.run(cfg, exp, progress=bar.progress)
-            bar.empty()
+    if st.button("Run", type="primary", key=f"run_{exp}"):
+        try:
+            if exp == "evaluation":
+                with st.spinner("running..."):
+                    st.session_state[f"result_{exp}"] = api.run(cfg, exp, mode=sec.mode)
+            else:
+                bar = st.progress(
+                    0.0,
+                    text="Policy iteration, then Monte Carlo evaluation of each row",
+                )
+                st.session_state[f"result_{exp}"] = api.run(
+                    cfg, exp, progress=bar.progress
+                )
+                bar.empty()
+        except Exception as e:
+            st.session_state.pop(f"result_{exp}", None)
+            st.error(f"{type(e).__name__}: {e}")
 
-    res = st.session_state.get("result")
-    if res is not None and res.kind == exp:
-        st.subheader(f"Results: {res.config.name}")
-        s = res.summary()
-        indicators(s)
-        it, n_steps, n_traj = None, 200, 5
-        if exp == "evaluation":
-            st.write(
-                f"Q fit: relative RMSE {s['q_rel_rmse']:.3g}  |  RMSE {s['q_rmse']:.3g}  |  "
-                f"bias {s['q_bias']:.3g} (>0: reward overestimated)"
-            )
-        else:
-            it = st.slider(
-                "Iteration (per start state and trajectories)",
-                0,
-                s["n_iter"],
-                s["n_iter"],
-            )
-            if "trajectories" in chosen:
-                t2, t3 = st.columns(2)
-                n_steps = int(t2.number_input("Steps", 10, 2000, 200, step=50))
-                n_traj = int(t3.number_input("Trajectories", 1, 50, 5))
-        st.dataframe(res.table(it).round(4))
-        if exp == "iteration":
-            with st.expander("Per-iteration numbers"):
-                st.dataframe(res.curve().round(4))
-        avail = res.plots()  # what this result actually contains
-        if "delta" in chosen and "delta" not in avail:
-            st.info(
-                "This result was computed without a comparison policy: run again to see the paired Δ."
-            )
-        for pid in [p for p in ids if p in chosen and p in avail]:
-            show(
-                res.figure(pid, it, n_steps, n_traj),
-                figures.file_name(exp, pid, it, res.config.name),
-            )
+    res = st.session_state.get(f"result_{exp}")
+    if res is not None:
+        show_results(res, exp, chosen, ids)
+
+
+with pe_area:
+    run_section("evaluation")
+with pi_area:
+    run_section("iteration")

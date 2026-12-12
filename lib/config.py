@@ -102,49 +102,137 @@ class EvalConfig:
 
 
 @dataclass(frozen=True)
-class PIConfig:
-    n_iter: int = DEFAULT_N_ITER
-    data: str = "fixed"  # "fixed": collect once; "fresh": collect at every iteration
-    next_action: str = (
-        "greedy"  # "greedy": evaluate the greedy policy; "behavior": use traj.Un
+class ExploreConfig:
+    """Exploration of the policy-iteration behavior. It always acts around the CURRENT policy
+    (the one evaluated at this iteration), so there is no base policy to choose.
+        kind "greedy":   no exploration (u = pi(x); Q is not identifiable in u)
+        kind "epsilon":  with probability eps a uniform feasible action
+        kind "gaussian": Gaussian noise of std sigma (units of u) added to the action
+    schedule "decreasing": the strength at iteration i is multiplied by max(decay**(i-1), floor).
+    """
+
+    kind: str = "epsilon"  # "greedy" | "epsilon" | "gaussian"
+    eps: float = 0.2
+    sigma: float = 50.0
+    schedule: str = "constant"  # "constant" | "decreasing"
+    decay: float = 0.8
+    floor: float = 0.1  # fraction of the initial strength kept at the end
+
+    def scale(self, i: int) -> float:
+        """Strength multiplier at iteration i (1-based)."""
+        return (
+            1.0
+            if self.schedule == "constant"
+            else max(self.decay ** (i - 1), self.floor)
+        )
+
+
+@dataclass(frozen=True)
+class PEConfig:
+    """Policy evaluation: fit Q^pi once from data of `behavior`, compare with Monte Carlo."""
+
+    target: ComponentSpec = field(default_factory=lambda: ComponentSpec("lqr", {}))
+    behavior: ComponentSpec = field(  # Q-free (its base must not be greedy)
+        default_factory=lambda: ComponentSpec(
+            "epsilon", {"base": ComponentSpec("lqr", {})}
+        )
     )
-    warm_start: bool = True  # pass the previous theta as theta0 to the learner
-    start_from_target: bool = True  # iteration 1 evaluates cfg.target
-    first_behavior: Optional[ComponentSpec] = None
-    selector: str = DEFAULT_SELECTOR
+    mode: str = (
+        "target"  # "target": evaluate `target` (off-policy) | "behavior": evaluate the behavior
+    )
+    eval_init: ComponentSpec = field(
+        default_factory=lambda: ComponentSpec("stratified", {})
+    )
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    compare: Optional[ComponentSpec] = None
+
+
+@dataclass(frozen=True)
+class PIConfig:
+    """Policy iteration (keep the defaults you already have in defaults.py for n_iter, next_action,
+    selector and warm_start)."""
+
+    n_iter: int = 5
+    data_mode: str = (
+        "fresh"  # "fresh" (new data every iteration) | "fixed" (iteration-1 data reused)
+    )
+    first_policy: Optional[ComponentSpec] = field(
+        default_factory=lambda: ComponentSpec("lqr", {})
+    )
+    explore: ExploreConfig = field(default_factory=ExploreConfig)
+    next_action: str = (
+        "greedy"  # "greedy": evaluate the current policy | "behavior": evaluate the behavior
+    )
+    selector: str = "quadratic_in_u"
     selector_kwargs: Dict[str, Any] = field(default_factory=dict)
+    warm_start: bool = True
+    eval_init: ComponentSpec = field(
+        default_factory=lambda: ComponentSpec("stratified", {})
+    )
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    compare: Optional[ComponentSpec] = None
 
 
 @dataclass(frozen=True)
 class ExperimentConfig:
+    """General part (shared) + one section per experiment."""
+
     name: str
     seed: int
     features: ComponentSpec
-    behavior: ComponentSpec
     init: ComponentSpec
     learner: ComponentSpec
     stepsize: ComponentSpec = field(
         default_factory=lambda: ComponentSpec("constant", {"alpha": 1e-2})
     )
-    target: ComponentSpec = field(default_factory=lambda: ComponentSpec("lqr"))
-    # ExperimentConfig, after `target`:
-    eval_init: ComponentSpec = field(
-        default_factory=lambda: ComponentSpec("stratified", {})
-    )
-    # start states for Monte Carlo evaluation (cfg.init is only for data collection)
-    compare: Optional[ComponentSpec] = None
-    # optional policy to compare with (paired delta); memoryless, must not need a Q estimate
-
+    env: EnvConfig = field(default_factory=EnvConfig)
     data: DataConfig = field(default_factory=DataConfig)
-    eval: EvalConfig = field(default_factory=EvalConfig)
-    env: EnvConfig = EnvConfig()
+    pe: PEConfig = field(default_factory=PEConfig)
     pi: PIConfig = field(default_factory=PIConfig)
 
 
-def config_hash(cfg: ExperimentConfig, length: int = 10) -> str:
-    """Stable short hash of the full config (including the seed), for result file names."""
-    s = json.dumps(dataclasses.asdict(cfg), sort_keys=True, default=str)
-    return hashlib.sha1(s.encode()).hexdigest()[:length]
+@dataclass
+class Components:
+    """Objects shared by both experiments. Policies and evaluation samplers are built per experiment."""
+
+    phi: Any
+    init: Any
+    rngs: Dict[str, np.random.Generator]
+    stepsize: Any
+    step: Any
+
+
+def build_components(cfg):
+    return Components(
+        phi=FEATURES.build(cfg.features),
+        init=INITS.build(cfg.init),
+        rngs=make_rngs(cfg.seed),
+        stepsize=STEPSIZES.build(cfg.stepsize),
+        step=partial(model_step, noise_scale=cfg.env.noise_scale),
+    )
+
+
+def build_learner(cfg, comp):
+    """Learner from cfg.learner. phi is always injected; the step-size schedule only
+    for learners that declare `uses_stepsize = True` (TD, Q-learning)."""
+    cls = LEARNERS._items[cfg.learner.name]
+    extra = {"phi": comp.phi}
+    if getattr(cls, "uses_stepsize", False):
+        extra["stepsize"] = comp.stepsize
+    return LEARNERS.build(cfg.learner, **extra)
+
+
+def config_hash(cfg, kind=None, length=10):
+    """Short id of a config. kind="evaluation" / "iteration" ignores the other experiment's section,
+    so changing a PI setting does not change the id of an evaluation run."""
+    d = dataclasses.asdict(cfg)
+    if kind == "evaluation":
+        d.pop("pi")
+    elif kind == "iteration":
+        d.pop("pe")
+    return hashlib.sha1(
+        json.dumps(d, sort_keys=True, default=str).encode()
+    ).hexdigest()[:length]
 
 
 # ----------------------------------------------------------------------------
@@ -184,39 +272,3 @@ def sweep(
             yield override(
                 base, **dict(zip(keys, combo)), seed=seed, name=f"{base.name}[{tag}]"
             )
-
-
-# ----------------------------------------------------------------------------
-# Building runtime objects
-# ----------------------------------------------------------------------------
-@dataclass
-class Components:
-    phi: Any
-    behavior: Any
-    init: InitSampler
-    rngs: Dict[str, np.random.Generator]
-    stepsize: Any  # StepSize
-    step: Any
-    eval_init: InitSampler
-
-
-def build_components(cfg):
-    return Components(
-        phi=FEATURES.build(cfg.features),
-        behavior=POLICIES.build(cfg.behavior),
-        step=partial(model_step, noise_scale=cfg.env.noise_scale),
-        init=INITS.build(cfg.init),
-        rngs=make_rngs(cfg.seed),
-        stepsize=STEPSIZES.build(cfg.stepsize),
-        eval_init=INITS.build(cfg.eval_init),
-    )
-
-
-def build_learner(cfg, comp):
-    """Learner from cfg.learner. phi is always injected; the step-size schedule only
-    for learners that declare `uses_stepsize = True` (TD, Q-learning)."""
-    cls = LEARNERS._items[cfg.learner.name]
-    extra = {"phi": comp.phi}
-    if getattr(cls, "uses_stepsize", False):
-        extra["stepsize"] = comp.stepsize
-    return LEARNERS.build(cfg.learner, **extra)
