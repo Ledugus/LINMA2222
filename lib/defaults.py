@@ -13,7 +13,7 @@ STATE_DIM = 3
 Z_DIM = STATE_DIM + 1  # raw feature inputs [q, za, zu, u]
 
 # Features
-DEFAULT_FEATURES = "linear+quadratic+saturation"
+DEFAULT_FEATURES = "linear+quadratic"
 DEFAULT_Q_SCALE = 1000
 DEFAULT_U_SCALE = 100
 DEFAULT_SAT_SCALE = "unit"
