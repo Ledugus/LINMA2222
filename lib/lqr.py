@@ -14,17 +14,15 @@ from __future__ import annotations
 import numpy as np
 from scipy.linalg import solve_discrete_are
 
-from env import F, G, GAMMA, RHO
+from env import F, G, Q, S
 from policies import POLICIES, Policy
-from defaults import DEFAULT_MARGIN
+from defaults import DEFAULT_MARGIN, RHO
 
 N_FREQ = 4001  # frequency grid size for the threshold
 
 # stage cost  x'Qx + 2 x'S u + R u^2   (ordering x = [q, za, zu]); R = lam is added later
-Q_COST = np.array(
-    [[0.0, -0.5, -0.5], [-0.5, 0.0, 0.0], [-0.5, 0.0, 0.0]]
-)  # -q za - q zu
-S_COST = np.array([[-GAMMA / 2], [-0.5], [-0.5]])  # -GAMMA q u - u za - u zu
+Q_COST = -Q / 2  # -q za - q zu
+S_COST = -S / 2
 
 
 def discounted_system(rho: float = RHO):

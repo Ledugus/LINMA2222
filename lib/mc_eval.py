@@ -17,8 +17,8 @@ from typing import Dict, List, Optional, Tuple, Callable
 
 import numpy as np
 
-from defaults import BOUND_TOL, RATIO_EPS, STREAM
-from env import InitSampler, Q_MAX, RHO, clip_u, cost, model_step
+from defaults import BOUND_TOL, RATIO_EPS, STREAM, RHO
+from env import InitSampler, Q_MAX, clip_u, cost, model_step
 from policies import Policy
 
 

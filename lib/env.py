@@ -8,22 +8,25 @@ Cost is MINIMIZED, discounted by RHO.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, Sequence
+from typing import Dict, Sequence, List
 
 import numpy as np
 from scipy.stats import norm
+from defaults import (
+    OMEGA_A,
+    OMEGA_U,
+    GAMMA,
+    Q_MAX,
+    SIGMA,
+    BETA,
+    STATE_DIM,
+    DEFAULT_Q_CUTS,
+    DEFAULT_ZA_CUTS,
+)
 
 # ----------------------------------------------------------------------------
 # Constants
 # ----------------------------------------------------------------------------
-Q_MAX = 1000.0
-RHO = 0.95  # discount factor
-GAMMA = 0.06
-OMEGA_A = 0.1
-OMEGA_U = 0.2
-SIGMA = 1.8
-BETA = -0.048
-STATE_DIM = 3
 
 F = np.diag([1.0, 1.0 - OMEGA_A, 1.0 - OMEGA_U])  # (3, 3)
 G = np.array([[1.0], [0.0], [OMEGA_U * BETA]])  # (3, 1)
@@ -151,8 +154,8 @@ class StratifiedInit(InitSampler):
 
     def __init__(
         self,
-        q_cuts=(0.05, 0.25, 0.75, 0.95),
-        za_cuts=(-1.0, 1.0),
+        q_cuts=DEFAULT_Q_CUTS,
+        za_cuts=DEFAULT_ZA_CUTS,
         zu_std: float = 0.0,
         weighted: bool = True,
     ):

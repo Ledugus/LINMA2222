@@ -18,8 +18,9 @@ from defaults import (
     DEFAULT_EPS,
     DEFAULT_GRID_K,
     DEFAULT_SELECTOR,
+    Q_MAX,
 )
-from env import F, G, GAMMA, Q_MAX, RHO, STATE_DIM, clip_u
+from env import clip_u
 
 QFn = Callable[[np.ndarray, np.ndarray], np.ndarray]  # (X (...,3), U (...)) -> (...)
 

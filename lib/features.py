@@ -13,10 +13,16 @@ from typing import Callable, List, Sequence
 import numpy as np
 from config import FEATURES
 from env import Q_MAX
-from defaults import Z_DIM
+from defaults import (
+    DEFAULT_KNOTS,
+    Z_DIM,
+    DEFAULT_Q_SCALE,
+    DEFAULT_U_SCALE,
+    DEFAULT_SAT_SCALE,
+)
 
 
-def to_z(X, U, q_scale: float = Q_MAX, u_scale: float = Q_MAX):
+def to_z(X, U, q_scale: float = DEFAULT_Q_SCALE, u_scale: float = DEFAULT_U_SCALE):
     """Scaled raw inputs z = [q/q_scale, za, zu, u/u_scale].
 
     X: (..., 3), U: (...) -> (..., 4).  X and U are broadcast against each other
@@ -75,7 +81,10 @@ class LinearFeatures(FeatureMap):
     """
 
     def __init__(
-        self, bias: bool = True, q_scale: float = Q_MAX, u_scale: float = Q_MAX
+        self,
+        bias: bool = True,
+        q_scale: float = DEFAULT_Q_SCALE,
+        u_scale: float = DEFAULT_U_SCALE,
     ):
         self.bias, self.q_scale, self.u_scale = bias, q_scale, u_scale
         self.names = (["1"] if bias else []) + Z_NAMES
@@ -101,7 +110,10 @@ class QuadraticFeatures(FeatureMap):
     """
 
     def __init__(
-        self, cross: bool = True, q_scale: float = Q_MAX, u_scale: float = Q_MAX
+        self,
+        cross: bool = True,
+        q_scale: float = DEFAULT_Q_SCALE,
+        u_scale: float = DEFAULT_U_SCALE,
     ):
         self.q_scale, self.u_scale = q_scale, u_scale
         i, j = np.triu_indices(Z_DIM)
@@ -123,7 +135,10 @@ class LinearPlusQuadratic(Concat):
     including constant and linear terms."""
 
     def __init__(
-        self, cross: bool = True, q_scale: float = Q_MAX, u_scale: float = Q_MAX
+        self,
+        cross: bool = True,
+        q_scale: float = DEFAULT_Q_SCALE,
+        u_scale: float = DEFAULT_U_SCALE,
     ):
         super().__init__(
             [
@@ -194,10 +209,10 @@ class LinearPlusQuadraticPlusSaturation(Concat):
     def __init__(
         self,
         cross: bool = True,
-        q_scale: float = Q_MAX,
-        u_scale: float = Q_MAX,
-        sat_scale: str = "unit",
-        sat_knots: tuple = (0.2, 0.8),
+        q_scale: float = DEFAULT_Q_SCALE,
+        u_scale: float = DEFAULT_U_SCALE,
+        sat_scale: str = DEFAULT_SAT_SCALE,
+        sat_knots: tuple = DEFAULT_KNOTS,
     ):
         super().__init__(
             [

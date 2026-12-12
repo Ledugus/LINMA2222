@@ -15,7 +15,18 @@ from config import (
     override,
 )
 from env import FixedInit, UniformInit, StratifiedInit
-from defaults import Q_MAX
+from defaults import (
+    DEFAULT_ALPHA,
+    DEFAULT_BRM_W,
+    DEFAULT_EVAL_INIT,
+    DEFAULT_LSTD_REG,
+    DEFAULT_N_ITER,
+    DEFAULT_SIGMA_EXPLORE,
+    DEFAULT_T,
+    Q_MAX,
+    DEFAULT_FEATURES,
+    DEFAULT_SEED,
+)
 
 INITS.register("uniform")(UniformInit)
 INITS.register("fixed")(FixedInit)
@@ -26,14 +37,14 @@ INITS.register("stratified")(StratifiedInit)
 # current policy, new data at every iteration, bootstrap with the current greedy policy (off-policy).
 BASELINE = ExperimentConfig(
     name="baseline",
-    seed=0,
-    features=ComponentSpec("linear+quadratic"),
-    init=ComponentSpec("uniform", {"q_range": (0.0, Q_MAX), "za": "stationary"}),
-    learner=ComponentSpec("lstd", {"reg": 1e-8}),
-    stepsize=ComponentSpec("constant", {"alpha": 1e-2}),
-    data=DataConfig(T=20000, M=1, restart_every=EPISODE_SIZE),
+    seed=DEFAULT_SEED,
+    features=ComponentSpec(DEFAULT_FEATURES),
+    init=ComponentSpec(DEFAULT_EVAL_INIT),
+    learner=ComponentSpec("lstd", {"reg": DEFAULT_LSTD_REG}),
+    stepsize=ComponentSpec("constant", {"alpha": DEFAULT_ALPHA}),
+    data=DataConfig(T=DEFAULT_T, M=1, restart_every=EPISODE_SIZE),
     pe=PEConfig(behavior=ComponentSpec("uniform")),
-    pi=PIConfig(n_iter=10, data_mode="fresh", next_action="greedy"),
+    pi=PIConfig(n_iter=DEFAULT_N_ITER, data_mode="fresh", next_action="greedy"),
 )
 
 # TD(0): fine off-policy, so the same setup as BASELINE.
@@ -53,14 +64,14 @@ TD8 = override(
 )
 
 # BRM: single next-state sample (biased) and the double-sampling version (unbiased).
-BRM = override(BASELINE, name="brm", learner=ComponentSpec("brm", {"W": 1e-6}))
+BRM = override(BASELINE, name="brm", learner=ComponentSpec("brm", {"W": DEFAULT_BRM_W}))
 BRM_DOUBLE = override(BRM, name="brm_double", **{"data.double_sample": True})
 
 QL = override(
     BASELINE,
     name="qlearning",
     learner=ComponentSpec("q_lambda", {"lam": 0.0}),
-    stepsize=ComponentSpec("inverse_time", {"alpha0": 1e-2, "k0": 5000.0}),
+    stepsize=ComponentSpec("inverse_time", {"alpha0": DEFAULT_ALPHA, "k0": 5000.0}),
 )
 
 # Linear-only features: tests what a misspecified (too small) class can learn.
@@ -70,7 +81,7 @@ LINEAR = override(BASELINE, name="linear", **{"features.name": "linear"})
 GREEDY_NOISY = override(
     BASELINE,
     name="greedy_noisy",
-    **{"pi.explore": ExploreConfig("gaussian", sigma=50.0)},
+    **{"pi.explore": ExploreConfig("gaussian", sigma=DEFAULT_SIGMA_EXPLORE)},
 )
 
 # Sticky (autocorrelated) noise: only available for policy evaluation, around a Q-free base (LQR).
@@ -81,7 +92,7 @@ LQR_STICKY = override(
     **{
         "pe.behavior": ComponentSpec(
             "correlated_noise",
-            {"base": ComponentSpec("lqr"), "sigma": 50.0, "corr": 0.9},
+            {"base": ComponentSpec("lqr"), "sigma": DEFAULT_SIGMA_EXPLORE, "corr": 0.9},
         )
     },
 )

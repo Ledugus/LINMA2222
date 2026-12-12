@@ -37,13 +37,13 @@ import numpy as np
 
 from config import LEARNERS
 from data import Trajectories
-from env import RHO
 from defaults import (
     DEFAULT_BRM_W,
     DEFAULT_LAM,
     DEFAULT_LSTD_REG,
     DEFAULT_SELECTOR,
     GREEDY_TOL,
+    RHO,
 )
 from policies import make_selector
 
