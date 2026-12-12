@@ -205,7 +205,5 @@ def collect(
         X, U = Xn, Un
 
     if double_sample:
-        print("double_sampling")
         return Trajectories(Xs, Us, Cs, Xns, Uns, W, first, logb, Xn2s, Un2s, W2)
-    print("simple sampling")
     return Trajectories(Xs, Us, Cs, Xns, Uns, W, first, logb)
