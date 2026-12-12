@@ -129,10 +129,10 @@ def collect(
     M: int,
     init: InitSampler,
     rngs: Dict[str, np.random.Generator],
-    step: Callable = model_step,
     restart_every: Optional[int] = None,
     record_logb: bool = False,
     double_sample: bool = False,
+    step: Callable = model_step,
 ) -> Trajectories:
     """Simulate M chains for T steps and record all transitions.
 

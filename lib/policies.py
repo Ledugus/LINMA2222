@@ -58,6 +58,36 @@ class Policy(ABC):
         raise NotImplementedError(f"{type(self).__name__} has no log_prob")
 
 
+class Explore(Policy):
+    """Exploration around any base policy (used by PolicyImprover, not registered in POLICIES).
+
+    With probability eps the action is replaced by a uniform feasible one (u in [-q, Q_MAX - q]); then
+    Gaussian noise of std `noise` (units of u) is added; Policy.act clips to feasibility.
+    Only act / bind / reset of the base are used, so any base policy works (LQR, greedy bound to a Q...).
+
+    Args: base: Policy, eps in [0, 1], noise >= 0.
+    """
+
+    def __init__(self, base, eps: float = 0.0, noise: float = 0.0):
+        self.base, self.eps, self.noise = base, eps, noise
+
+    def bind(self, q_fn):
+        self.base.bind(q_fn)
+
+    def reset(self, M, rng):
+        self.base.reset(M, rng)
+
+    def propose(self, X, rng):
+        U = self.base.act(X, rng)  # (...)  already feasible
+        if self.noise > 0:
+            U = U + self.noise * rng.standard_normal(U.shape)
+        if self.eps > 0:
+            lo = -np.asarray(X)[..., 0]
+            rand = rng.uniform(lo, lo + Q_MAX)
+            U = np.where(rng.random(U.shape) < self.eps, rand, U)
+        return U
+
+
 # ----------------------------------------------------------------------------
 # Action selectors: u* = argmin_{u in [-q, Q_MAX - q]} Q(x, u)
 # ----------------------------------------------------------------------------

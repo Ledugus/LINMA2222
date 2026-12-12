@@ -161,7 +161,7 @@ def run(
     if experiment not in EXPERIMENTS:
         raise ValueError(f"experiment must be one of {EXPERIMENTS}, got '{experiment}'")
     cfg = load_config(config)
-    print("Running config : ", cfg.name)
+    print(f"Running policy {experiment} for {cfg.name}")
     if overrides:
         cfg = override(cfg, **overrides)
     validate(cfg, experiment)

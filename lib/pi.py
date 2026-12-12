@@ -1,20 +1,23 @@
 """Generic approximate policy iteration around any learner with the common interface.
 
-    repeat n_iter times:
-        bind behavior to the current Q          (greedy-based behaviors use it)
-        data   <- collect_fn(behavior)           (once if data == "fixed", else every iteration)
-        next_U <- selector(Xn)  ("greedy")  or  traj.Un  ("behavior")
-        next_U2 <- selector(Xn2) or traj.Un2     (only if the data holds a second next state, see below)
-        theta  <- learner.fit(data, next_U, theta_prev if warm_start[, next_U2=next_U2])
-Policy improvement = greedy with respect to the new theta (via ActionSelector).
-Using QLambda in this loop is allowed (it ignores next_U); n_iter = 1 is plain Q-learning.
+    pi_0 = cfg.first_policy (e.g. LQR)  or, without one, greedy(theta_0 = 0) (an arbitrary tie-break)
+    repeat i = 1..n_iter:
+        behavior_i = exploration(cfg.explore) around pi_{i-1}        (always the policy being evaluated)
+        data       <- collect_fn(behavior_i)                          (once if data_mode == "fixed")
+        next_U     <- pi_0(Xn) at i = 1 if there is a first policy (next_action "greedy"),
+                      selector(Xn) ("greedy") or traj.Un ("behavior") otherwise
+        next_U2    <- same rule at Xn2 / Un2                          (only if the data has a second next state)
+        theta_i    <- learner.fit(data, next_U, theta_{i-1} if warm_start[, next_U2=next_U2])
+        pi_i       =  greedy(theta_i)                                  (via the ActionSelector)
+Row i of the results is pi_i; row 0 is pi_0. Using QLambda in this loop is allowed (it ignores next_U).
+
+Exploration (cfg.explore = ExploreConfig): kind "greedy" (none), "epsilon" (uniform feasible action with
+probability eps) or "gaussian" (noise of std sigma), the strength at iteration i is multiplied by
+explore.scale(i) (constant or decreasing). The base is ALWAYS the policy of the previous iteration.
 
 Double sampling: if the data was collected with cfg.data.double_sample = True, every (x, u) has a second,
-independent next state Xn2 (and Un2, the behavior's action there). The bootstrap action for it is chosen
-exactly like the one for Xn (same next_action rule) and handed to the learner as `next_U2`.
-A learner opts in by setting the class attribute `uses_double_sample = True` and accepting
-`fit(traj, next_U, theta0, next_U2=None)`; other learners keep receiving the original call and
-simply ignore the second sample.
+independent next state Xn2 (and Un2). The bootstrap action there follows the same rule and is handed to
+the learner as `next_U2` if it declares `uses_double_sample = True`.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
 from data import Trajectories, collect
-from policies import Policy, GreedyPolicy
+from policies import Policy, GreedyPolicy, Explore
 
 
 @dataclass
@@ -39,9 +42,9 @@ class PIResult:
 
 
 def make_collect_fn(cfg, comp) -> Callable[[Policy], Trajectories]:
-    """Data acquisition closure from cfg.data: behavior -> Trajectories. Successive calls
-    keep consuming the same rng streams, so the whole PI run is reproducible.
-    cfg.data.double_sample makes the closure also record a second next state per transition.
+    """Data acquisition closure from cfg.data: behavior -> Trajectories. Successive calls keep consuming
+    the same rng streams, so the whole PI run is reproducible. cfg.data.double_sample makes the closure
+    also record a second next state per transition; comp.step is the (noise-scaled) dynamics.
     """
     d = cfg.data
     return lambda behavior: collect(
@@ -50,108 +53,114 @@ def make_collect_fn(cfg, comp) -> Callable[[Policy], Trajectories]:
         d.M,
         comp.init,
         comp.rngs,
-        comp.step,
         d.restart_every,
         d.record_logb,
         d.double_sample,
+        step=comp.step,
     )
 
 
 class PolicyImprover:
-    """... (docstring as before) plus:
-    initial_policy: Q-free, memoryless Policy (e.g. LQR). If given, iteration 1 EVALUATES it
-        (bootstrap with initial_policy(x'), and (x'') if double) instead of greedy(theta0);
-        thetas[1] = Q^{initial_policy}, then iterations 2.. improve it greedily.
-    initial_behavior: Q-free exploratory Policy used to collect the iteration-1 data
-        (e.g. epsilon around the LQR). If None, initial_policy itself is used: no exploration,
-        so u is a function of x and Q(x, u) is not identifiable in u.
-    rngs: dict with "explore" and "explore2" Generators (comp.rngs); used to call
-        initial_policy.act (ignored by a deterministic policy such as the LQR).
+    """Args:
+    phi: FeatureMap. learner: Learner (see learners.py).
+    collect_fn: behavior -> Trajectories (see make_collect_fn; any other acquisition method can be plugged in).
+    pi_cfg: PIConfig (n_iter, data_mode, explore, next_action, warm_start, selector, selector_kwargs, ...).
+    initial_policy: Q-free, memoryless Policy (e.g. LQR) or None. If given, it is pi_0: iteration 1
+        evaluates it, thetas[1] = Q^{initial_policy}, then iterations 2.. improve it greedily.
+    rngs: dict with "explore" and "explore2" Generators (comp.rngs); used to call initial_policy.act
+        (ignored by a deterministic policy such as the LQR). Required with initial_policy.
+    theta0: (d,) initial parameters (zeros if None).
+    callback: callback(i, theta, improver) -> dict, called after each iteration with i = 1..n_iter
+        (e.g. MC errors); results stored in PIResult.history.
     """
 
     def __init__(
         self,
         phi,
         learner,
-        behavior: Policy,
         collect_fn,
         pi_cfg,
+        initial_policy: Optional[Policy] = None,
+        rngs: Optional[dict] = None,
         theta0: Optional[np.ndarray] = None,
         callback=None,
-        initial_policy: Optional[Policy] = None,
-        initial_behavior: Optional[Policy] = None,
-        rngs: Optional[dict] = None,
     ):
-        self.phi, self.learner, self.behavior = phi, learner, behavior
+        self.phi, self.learner = phi, learner
         self.collect_fn, self.cfg, self.callback = collect_fn, pi_cfg, callback
         self.theta0 = np.zeros(phi.dim) if theta0 is None else np.asarray(theta0, float)
         self._greedy = GreedyPolicy(pi_cfg.selector, dict(pi_cfg.selector_kwargs))
         self.selector = self._greedy.selector
         self._warned_double = False
         self.initial_policy = initial_policy
-        self.initial_behavior = (
-            initial_behavior if initial_behavior is not None else initial_policy
-        )
         self.rngs = rngs
         if initial_policy is not None and rngs is None:
             raise ValueError("initial_policy needs rngs (comp.rngs) to call act()")
 
+    # ------------------------------------------------------------------ policies
     def greedy_policy(self, theta: np.ndarray) -> GreedyPolicy:
+        """Deterministic greedy policy for theta (what MC evaluation should evaluate)."""
         g = GreedyPolicy(self.cfg.selector, dict(self.cfg.selector_kwargs))
         g.bind(self.phi.q_fn(theta))
         return g
 
     def policy(self, i: int, theta: np.ndarray) -> Policy:
-        """Policy 'at iteration i' for evaluation: i = 0 -> initial_policy (the baseline) if
-        given, else greedy(theta_i). Use this for row 0 of the performance curves."""
+        """Policy of row i: initial_policy for i = 0 if given, else greedy(theta_i)."""
         if i == 0 and self.initial_policy is not None:
             return self.initial_policy
         return self.greedy_policy(theta)
 
-    def _bootstrap_actions(self, q_fn, X, Un):
-        if self.cfg.next_action == "greedy":
-            return self.selector.select(q_fn, X)
-        if self.cfg.next_action == "behavior":
-            return Un
-        raise ValueError(f"unknown next_action '{self.cfg.next_action}'")
+    def behavior(self, i: int, theta: np.ndarray) -> Policy:
+        """Behavior that collects the data of iteration i (theta = theta_{i-1}): the exploration of
+        cfg.explore around pi_{i-1} = self.policy(i - 1, theta), scaled by explore.scale(i).
+        """
+        base, ex = self.policy(i - 1, theta), self.cfg.explore
+        s = ex.scale(i)
+        if ex.kind == "greedy":
+            return base
+        if ex.kind == "epsilon":
+            return Explore(base, eps=ex.eps * s)
+        if ex.kind == "gaussian":
+            return Explore(base, noise=ex.sigma * s)
+        raise ValueError(f"unknown explore kind '{ex.kind}'")
 
+    # ------------------------------------------------------------------ bootstrap
     @staticmethod
     def _act(policy: Policy, X: np.ndarray, rng) -> np.ndarray:
         """policy.act on (T, M, 3) states -> (T, M)."""
         return policy.act(X.reshape(-1, X.shape[-1]), rng).reshape(X.shape[:-1])
 
+    def _next_actions(self, i, q_fn, X, Un, stream):
+        """Bootstrap action at the next states X (T, M, 3), Un (T, M): what the behavior did there.
+        stream: "explore" (x') or "explore2" (x'')."""
+        nxt = self.cfg.next_action
+        if nxt == "greedy":
+            if i == 1 and self.initial_policy is not None:  # evaluate pi_0 itself
+                return self._act(self.initial_policy, X, self.rngs[stream])
+            return self.selector.select(q_fn, X)  # greedy for the current Q
+        if nxt == "behavior":
+            return Un  # action actually taken by the (exploring) behavior
+        raise ValueError(f"unknown next_action '{nxt}'")
+
+    # ------------------------------------------------------------------ loop
     def run(self) -> PIResult:
         cfg, theta = self.cfg, self.theta0.copy()
         thetas, history, traj = [theta.copy()], [], None
         for i in range(1, cfg.n_iter + 1):
-            q_fn = self.phi.q_fn(theta)
-            first = i == 1 and self.initial_policy is not None  # evaluate the baseline
+            q_fn = self.phi.q_fn(theta)  # Q of pi_{i-1} when i >= 2
 
-            if traj is None or cfg.data == "fresh":
-                if first:
-                    beh = self.initial_behavior  # Q-free: nothing to bind
-                else:
-                    beh = self.behavior
-                    beh.bind(q_fn)
-                traj = self.collect_fn(beh)
+            if traj is None or cfg.data_mode == "fresh":
+                traj = self.collect_fn(
+                    self.behavior(i, theta)
+                )  # X (T,M,3), ... (+ Xn2, Un2, W2 if double)
 
-            # bootstrap actions: baseline policy at iteration 1, else the usual rule
-            if first:
-                next_U = self._act(self.initial_policy, traj.Xn, self.rngs["explore"])
-            else:
-                next_U = self._bootstrap_actions(q_fn, traj.Xn, traj.Un)  # (T, M)
+            next_U = self._next_actions(i, q_fn, traj.Xn, traj.Un, "explore")  # (T, M)
 
             kwargs = {}
             if traj.double:
                 if getattr(self.learner, "uses_double_sample", False):
-                    if first:
-                        kwargs["next_U2"] = self._act(
-                            self.initial_policy, traj.Xn2, self.rngs["explore2"]
-                        )
-                    else:
-                        kwargs["next_U2"] = self._bootstrap_actions(
-                            q_fn, traj.Xn2, traj.Un2
-                        )
+                    kwargs["next_U2"] = self._next_actions(
+                        i, q_fn, traj.Xn2, traj.Un2, "explore2"
+                    )
                 elif not self._warned_double:
                     warnings.warn(
                         f"data has a second next state but {type(self.learner).__name__} "
