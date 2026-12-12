@@ -50,6 +50,7 @@ def make_collect_fn(cfg, comp) -> Callable[[Policy], Trajectories]:
         d.M,
         comp.init,
         comp.rngs,
+        comp.step,
         d.restart_every,
         d.record_logb,
         d.double_sample,

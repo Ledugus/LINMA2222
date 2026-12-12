@@ -26,6 +26,7 @@ from config import (
     POLICIES,
     STEPSIZES,
     ComponentSpec,
+    EnvConfig,
     DataConfig,
     EvalConfig,
     ExperimentConfig,
@@ -74,6 +75,7 @@ RANGES = {  # (min, max); None = unbounded
     "horizon": (1, None),
     "n_iter": (1, None),
     "seed": (0, None),
+    "noise_scale": (0.0, None),
 }
 
 
@@ -270,6 +272,7 @@ def learning_form() -> dict:
 def data_form() -> dict:
     """Data side, in this order: initial states, data collection, behavior policy."""
     out = _spec_expanders([("init", "Initial states", INITS, None)])
+    out["env"] = _dataclass_expander("Environment", EnvConfig, "env")
     out["data"] = _dataclass_expander("Data collection", DataConfig, "data")
     out.update(_spec_expanders([("behavior", "Behavior policy", POLICIES, None)]))
     return out
@@ -358,7 +361,7 @@ def apply_config(cfg: ExperimentConfig) -> None:
         "target",
     ):
         _set_spec(f"{PREFIX}.{field}", getattr(cfg, field))
-    for field in ("data", "eval", "pi"):
+    for field in ("data", "eval", "pi", "env"):
         _set_values(f"{PREFIX}.{field}", dataclasses.asdict(getattr(cfg, field)))
     st.session_state[f"{PREFIX}.compare.on"] = cfg.compare is not None
     if cfg.compare is not None:

@@ -12,11 +12,12 @@ import hashlib
 import itertools
 import json
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 import numpy as np
 
-from env import InitSampler, make_rngs
+from env import InitSampler, make_rngs, model_step
 from defaults import (
     DEFAULT_T,
     DEFAULT_M,
@@ -78,6 +79,12 @@ STEPSIZES = Registry("stepsize")
 # Experiment configuration
 # ----------------------------------------------------------------------------
 @dataclass(frozen=True)
+class EnvConfig:
+    noise_scale: float = 1.0  # 0 = deterministic, > 1 noisier (multiplies D)
+
+
+# in ExperimentConfig:
+@dataclass(frozen=True)
 class DataConfig:
     T: int = DEFAULT_T  # steps per chain
     M: int = DEFAULT_M  # parallel chains
@@ -130,6 +137,7 @@ class ExperimentConfig:
 
     data: DataConfig = field(default_factory=DataConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    env: EnvConfig = EnvConfig()
     pi: PIConfig = field(default_factory=PIConfig)
 
 
@@ -188,7 +196,7 @@ class Components:
     init: InitSampler
     rngs: Dict[str, np.random.Generator]
     stepsize: Any  # StepSize
-
+    step: Any
     eval_init: InitSampler
 
 
@@ -196,6 +204,7 @@ def build_components(cfg):
     return Components(
         phi=FEATURES.build(cfg.features),
         behavior=POLICIES.build(cfg.behavior),
+        step=partial(model_step, noise_scale=cfg.env.noise_scale),
         init=INITS.build(cfg.init),
         rngs=make_rngs(cfg.seed),
         stepsize=STEPSIZES.build(cfg.stepsize),

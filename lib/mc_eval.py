@@ -13,7 +13,7 @@ policy's decisions where the input ends on a feasibility bound (clipped, or satu
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Callable
 
 import numpy as np
 
@@ -53,6 +53,7 @@ def mc_q_full(
     rng: np.random.Generator,
     policy_rng: Optional[np.random.Generator] = None,
     rho: float = RHO,
+    step=model_step,
 ) -> MCResult:
     """MC rollouts of `policy` from P start states.
 
@@ -86,7 +87,7 @@ def mc_q_full(
         disc *= rho
         if t == horizon - 1:
             break
-        Xk = model_step(Xk, Uk, rng.standard_normal(K))
+        Xk = step(Xk, Uk, rng.standard_normal(K))
         Uk = policy.act(Xk, pr)
         clips += _on_bound(Xk, Uk)
     G = total.reshape(n_mc, P)
@@ -95,10 +96,18 @@ def mc_q_full(
 
 
 def mc_q(
-    policy, X, U, n_mc, horizon, rng, policy_rng=None, rho: float = RHO
+    policy,
+    X,
+    U,
+    n_mc,
+    horizon,
+    rng,
+    policy_rng=None,
+    rho: float = RHO,
+    step=model_step,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """(mean (P,), standard error (P,)) of Q^policy at (X, U); see mc_q_full."""
-    r = mc_q_full(policy, X, U, n_mc, horizon, rng, policy_rng, rho)
+    r = mc_q_full(policy, X, U, n_mc, horizon, rng, policy_rng, rho, step)
     return r.mean, r.se
 
 
@@ -128,6 +137,7 @@ class EvalSet:
     seed: int
     w: Optional[np.ndarray] = None
     groups: Dict[str, List[str]] = field(default_factory=dict)
+    step: Callable = model_step
 
     def weights(self) -> np.ndarray:
         return np.full(len(self.X), 1.0 / len(self.X)) if self.w is None else self.w
@@ -137,7 +147,9 @@ class EvalSet:
         r_dyn = np.random.default_rng([self.seed, STREAM["dyn_noise"]])
         r_pol = np.random.default_rng([self.seed, STREAM["policy"]])
         U = self.U if first == "given" else None
-        return mc_q_full(policy, self.X, U, self.n_mc, self.horizon, r_dyn, r_pol, rho)
+        return mc_q_full(
+            policy, self.X, U, self.n_mc, self.horizon, r_dyn, r_pol, rho, self.step
+        )
 
     def q_mc(self, policy: Policy, rho: float = RHO) -> Tuple[np.ndarray, np.ndarray]:
         """(mean (P,), se (P,)) of Q^policy at the test points (X, U)."""
@@ -152,7 +164,7 @@ class EvalSet:
         return r.mean, r.se
 
 
-def make_eval_set(eval_cfg, init: InitSampler) -> EvalSet:
+def make_eval_set(eval_cfg, init: InitSampler, step=model_step) -> EvalSet:
     """Test set from EvalConfig: states ~ init (use the EVALUATION sampler, e.g. cfg.eval_init),
     inputs ~ Uniform feasible, all from eval_cfg.seed. Weights and groups come from the sampler.
     """
@@ -168,6 +180,7 @@ def make_eval_set(eval_cfg, init: InitSampler) -> EvalSet:
         eval_cfg.seed,
         init.weights(eval_cfg.n_points),
         init.groups(eval_cfg.n_points),
+        step=step,
     )
 
 

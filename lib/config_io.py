@@ -1,15 +1,32 @@
 """ExperimentConfig <-> JSON files. Nested ComponentSpecs inside `params` are written as
 {"name": ..., "params": {...}} and restored recursively."""
+
 import dataclasses
 import json
 import re
 from pathlib import Path
 from typing import List
 
-from config import ComponentSpec, DataConfig, EvalConfig, ExperimentConfig, PIConfig
+from config import (
+    ComponentSpec,
+    DataConfig,
+    EnvConfig,
+    EvalConfig,
+    ExperimentConfig,
+    PIConfig,
+)
 
-SPEC_FIELDS = ("features", "behavior", "init", "eval_init", "learner", "stepsize", "target", "compare")
-SUBCONFIGS = {"data": DataConfig, "eval": EvalConfig, "pi": PIConfig}
+SPEC_FIELDS = (
+    "features",
+    "behavior",
+    "init",
+    "eval_init",
+    "learner",
+    "stepsize",
+    "target",
+    "compare",
+)
+SUBCONFIGS = {"data": DataConfig, "eval": EvalConfig, "pi": PIConfig, "env": EnvConfig}
 
 
 def _spec(d):

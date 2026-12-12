@@ -85,7 +85,9 @@ def run_policy_evaluation(cfg, mode: str = "target") -> dict:
         ref_name: name of the comparison policy or None
     """
     comp = build_components(cfg)
-    ev = make_eval_set(cfg.eval, comp.eval_init)  # P stratified (x, u) points
+    ev = make_eval_set(
+        cfg.eval, comp.eval_init, comp.step
+    )  # P stratified (x, u) points
     traj = make_collect_fn(cfg, comp)(
         comp.behavior
     )  # X (T, M, 3), ... (+ Xn2, Un2 if double_sample)

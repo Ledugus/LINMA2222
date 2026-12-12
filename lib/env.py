@@ -48,14 +48,18 @@ def clip_u(X, U):
     return np.clip(U, -X[..., 0], Q_MAX - X[..., 0])
 
 
-def model_step(X, U, W):
+def model_step(X, U, W, noise_scale: float = 1.0):
     """One transition x+ = F x + G u + D w. U is NOT clipped here (call clip_u first).
 
     X: (..., 3), U: (...), W: (...)  -> (..., 3)
     The three arguments broadcast against each other, e.g. a single (x, u) with
     W of shape (M,) gives (M, 3); X (B, 3), U (B,), W (M, B) gives (M, B, 3).
     """
-    return X @ F.T + np.asarray(U)[..., None] * G[:, 0] + np.asarray(W)[..., None] * D
+    return (
+        X @ F.T
+        + np.asarray(U)[..., None] * G[:, 0]
+        + np.asarray(W)[..., None] * D * noise_scale
+    )
 
 
 def cost(X, U):

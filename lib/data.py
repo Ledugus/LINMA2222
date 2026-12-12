@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Optional, Callable
 
 import numpy as np
 
@@ -129,6 +129,7 @@ def collect(
     M: int,
     init: InitSampler,
     rngs: Dict[str, np.random.Generator],
+    step: Callable = model_step,
     restart_every: Optional[int] = None,
     record_logb: bool = False,
     double_sample: bool = False,
@@ -192,10 +193,10 @@ def collect(
             U = None
         if U is None:
             U = policy.act(X, r_exp)  # (M,)
-        Xn = model_step(X, U, W[t])  # (M, 3) x': the chain follows this one
+        Xn = step(X, U, W[t])  # (M, 3) x': the chain follows this one
         Un = policy.act(Xn, r_exp)  # (M,)  next action, drawn once per state
         if double_sample:
-            Xn2s[t] = model_step(
+            Xn2s[t] = step(
                 X, U, W2[t]
             )  # (M, 3) x'': same (x, u), independent noise, not followed
             Un2s[t] = policy2.act(Xn2s[t], r_exp2)
